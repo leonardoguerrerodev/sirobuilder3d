@@ -2,7 +2,7 @@
 
 Addon de Blender (formato Extensions) que envuelve herramientas nativas en un panel de botones grandes, estilo 3D Builder / Nomad Sculpt, para el flujo de joyería (escala mm, fundición en plata).
 
-Plan completo: `!cerebronardo/Obsedium/sin_clasificar_plan_addon_3dbuilder_blender.md`
+Plan completo: `!cerebronardo/Obsedium/Sistema/SiroBuilder — Addon de Blender para joyería.md`
 
 ## Instalar
 

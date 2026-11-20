@@ -214,9 +214,29 @@ def _group_cut_loops(cut_edges, plane_co, plane_no):
     return grouped_edges
 
 
-def _en_el_plano(edge, plane_co, plane_no, tol=1e-4):
+_TOL_PLANO = 1e-4  # unidades locales (mm); mismo criterio para "está sobre el plano"
+
+
+def _en_el_plano(edge, plane_co, plane_no, tol=_TOL_PLANO):
     """Los dos extremos de la arista caen sobre el plano de corte"""
     return all(abs((v.co - plane_co).dot(plane_no)) < tol for v in edge.verts)
+
+
+def _alejar_plano_de_vertices(bm, plane_co, plane_no):
+    """Si el plano cae (casi) sobre vértices existentes —p. ej. Z = 0 mm con la
+    pieza apoyada en su base— corre el plano 0,0005 mm hacia el lado que se
+    CONSERVA. Así ningún vértice queda ambiguo (bisect_plane usa 1e-5 y
+    _en_el_plano 1e-4: entre ambos, un vértice contaba como 'sobre el plano'
+    para uno y 'fuera' para el otro) y las caras coplanares quedan del lado
+    descartado, donde el corte las recorta y las reemplaza por la tapa.
+    Si el plano no toca ningún vértice, devuelve el mismo punto: no cambia nada."""
+    n = plane_no.normalized()
+    co = plane_co.copy()
+    for _ in range(20):  # por si el empujón cae justo sobre otra capa de vértices
+        if not any(abs((v.co - co).dot(n)) < 2 * _TOL_PLANO for v in bm.verts):
+            break
+        co = co + n * (5 * _TOL_PLANO)
+    return co
 
 
 def _cut_mesh(me, plane_co, plane_no, max_hole_sides):
@@ -225,6 +245,7 @@ def _cut_mesh(me, plane_co, plane_no, max_hole_sides):
     bm = bmesh.new()
     bm.from_mesh(me)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    plane_co = _alejar_plano_de_vertices(bm, plane_co, plane_no)
     result = bmesh.ops.bisect_plane(
         bm,
         geom=bm.verts[:] + bm.edges[:] + bm.faces[:],
@@ -340,6 +361,9 @@ class SIRO_OT_cut(bpy.types.Operator):
         else:
             if self.side == 'BACK':
                 no_local = -no_local
+            if target.mode != 'OBJECT':
+                self.report({'ERROR'}, "Sal de Edit Mode (Tab) antes de cortar")
+                return {'CANCELLED'}
             if not _cut_mesh(target.data, co_local, no_local, self.max_hole_sides):
                 self.report({'ERROR'}, "El corte eliminó toda la malla — prueba conservando el otro lado")
                 return {'CANCELLED'}

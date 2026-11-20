@@ -1,6 +1,6 @@
 # SiroBuilder — Plan: plano de corte con fantasma "estilo 3D Builder"
 
-Estado al 2026-10-12: **Fase 0 y Fase 1 hechas y probadas en headless (Blender 5.2.0 LTS). El problema original —no ver el fantasma en tu viewport— sigue sin resolver ni explicar.** Siguiente paso: medir en tu sesión real con `diagnostico_viewport.py`.
+Estado al 2026-10-12: **Fase 0 y Fase 1 hechas y probadas en headless (Blender 5.2.0 LTS). Fase 1c (corte con plano coplanar) corregida y confirmada a mano. El problema original —no ver el fantasma en tu viewport— sigue sin resolver ni explicar.** Siguiente paso: correr `diagnostico_viewport.py` sobre tu pieza real (`signet_hexagon`); la corrida de hoy fue sobre una Icosphere de prueba.
 
 Basado en la bitácora (v0.25.1), el README de retoma, el análisis del `.exe` y la lectura de `ghost_preview.py` y `cut.py`. Código en `main`: v0.26.0 (commit `2469e25`, sobre `702c029`).
 
@@ -35,9 +35,9 @@ Limitaciones que siguen vigentes, aunque funcione perfecto:
 |---|---|---|---|
 | 1 | Drivers sin ejecutar con *Auto Run Python Scripts* desactivado | **DESCARTADA** | Código viejo (`702c029`) con `--factory-startup --disable-autoexec`: el fantasma coincide con el oráculo en todos los casos, incluso tras guardar y reabrir. Una explicación probable —no verificada aquí— es que Blender permite los drivers que solo llaman a funciones registradas en `driver_namespace`. |
 | 2 | Drivers inválidos por la ruta nueva de 5.2 | **DESCARTADA** | Con auto-ejecución ON: 6/6 drivers válidos, inputs que siguen al plano, mismo resultado tras reabrir. |
-| 3 | Solid con Color ≠ Material | **Pendiente** | Headless no dibuja. Lo mide `diagnostico_viewport.py` (sección F). |
-| 4 | Fantasma casi invisible por diseño (blanco al 12 % sobre fondo claro) | **Pendiente** | Lo mide `diagnostico_viewport.py` (secciones D y F). |
-| 5 | El plano nace en el **origen** de la pieza, no en su centro | **La más fuerte ahora** | `cut.py` crea el plano en `target.matrix_world.translation`. Si el origen de tu pieza está en la base o fuera del centro, el plano nace en el borde y todo queda de un solo lado (0 % o 100 % fantasma). No se ha medido en tu pieza real. |
+| 3 | Solid con Color ≠ Material | **Sin indicio (solo en escena de prueba)** | `diagnostico_viewport.py` sobre una Icosphere: Solid, Color = Material, sin X-Ray. Falta medirlo en tu pieza real. |
+| 4 | Fantasma casi invisible por diseño (blanco al 12 % sobre fondo claro) | **Sin indicio (solo en escena de prueba)** | Alfa del material 0,25 y fondo del tema gris oscuro (0,24). El modificador marcó 40 de 80 caras (50 %). Sin captura del viewport. |
+| 5 | El plano nace en el **origen** de la pieza, no en su centro | **La más fuerte ahora** | `cut.py` crea el plano en `target.matrix_world.translation`. Si el origen de tu pieza está en la base o fuera del centro, el plano nace en el borde y todo queda de un solo lado (0 % o 100 % fantasma). No se ha medido el origen de tu pieza real. Dato nuevo: en `signet_hexagon` un plano en Z = 0 mm (coplanar con la base) dejaba el corte abierto (ver Fase 1c). |
 
 Nunca hemos visto el fantasma en tu viewport con tu pieza real. Los tests headless usan una esfera de 4608 caras centrada en el origen, donde la hipótesis 5 no puede aparecer.
 
@@ -73,6 +73,8 @@ Cada fase termina con una prueba antes de pasar a la siguiente. Regla heredada d
 - No visto todavía en un viewport 5.2 real.
 
 ### Fase 1b — Medir en la sesión real (EN CURSO)
+- **Corrida 1 (2026-10-12, Icosphere de prueba, archivo sin guardar, auto-ejecución ON):** el modificador evalúa bien (40 de 80 caras fantasma, 0 ms), el plano atraviesa la pieza a 57 % de su extensión, origen de la pieza = centro de la caja, Solid + Color = Material, alfa 0,25, fondo gris oscuro. Pistas automáticas: ninguna. **No cubre la hipótesis 5**, porque en la esfera el origen coincide con el centro. Falta la corrida sobre la pieza real y, si no se ve el fantasma, la captura del viewport.
+- Error conocido del script: `inputs` de Geometry lanza `AttributeError: 'Socket_0' ... 'value'` (el socket de geometría no tiene valor). Es del diagnóstico, no del addon; pendiente de ocultarlo.
 - Tú: abre tu `.blend` con la pieza real, pulsa "Añadir plano de corte" sin mover nada, y corre `diagnostico_viewport.py` desde el Text Editor (Alt+P). Resultado en `~/diag_viewport.txt`. Opcional: una captura del viewport, y repetirlo con el plano movido al medio de la pieza.
 - Mide: si el plano atraviesa la caja de la pieza (y a qué fracción), caras fantasma en la pieza real y tiempo de reevaluación, pila de modificadores y slots, shading de cada viewport (Solid/Material Preview, Color, X-Ray), alfa del material y fondo del tema. Solo lee: no cambia la escena. Probado únicamente contra un `bpy` simulado.
 - Según el resultado:
@@ -80,6 +82,14 @@ Cada fase termina con una prueba antes de pasar a la siguiente. Regla heredada d
   - **Shading o alfa (hip. 3 y 4):** ajustar el material y avisar en el panel.
   - **Todo bien y aun así no se ve:** captura del viewport y buscar algo propio del dibujo.
 - Visibilidad, para decidir después: tinte, wireframe u ocultar el lado descartado. Hoy es blanco translúcido.
+
+### Fase 1c — Corte con plano coplanar a la base — HECHA (confirmada a mano), pendiente de commit
+- **Síntoma:** en `signet_hexagon`, **Cortar** con el plano en Z = 0 mm dejaba la malla abierta. Con el plano en otra altura cortaba bien.
+- **Causa probable (lectura de `cut.py`, no medida):** `bisect_plane` usa 1e-5 de tolerancia y `_en_el_plano` usa 1e-4. Con el plano sobre vértices existentes, un vértice cuenta como "sobre el plano" para uno y "fuera" para el otro, y el tapado falla. Es la misma familia del bug de la v0.15.0 (esfera por el ecuador).
+- **Arreglo:** `_alejar_plano_de_vertices` en `cut.py`. Si algún vértice cae a menos de 0,0002 mm del plano, lo corre 0,0005 mm hacia el lado que se **conserva**, de modo que las caras coplanares quedan del lado descartado. Si el plano no toca vértices, no cambia nada.
+- **Prueba:** `tests/test_cut_coplanar.py` (cubo con la base en Z = 0: plano en Z = 0 conservando arriba, plano en Z = 1 conservando abajo, control a la mitad, y Z = 0 conservando abajo que debe cancelar). Regla de siempre: correrlo con el `cut.py` viejo (debe **fallar**) y con el nuevo (`TODO OK`). Estado: entregado; confirmado a mano en la pieza real, **no verificado en headless por mí** (no hay `bpy` fuera de tu Blender).
+- **Efecto conocido:** con "Ambas partes" en un caso coplanar, las dos mitades quedan separadas por ~0,001 mm.
+- **Relacionado:** la primera falla del día fue `ValueError: to_mesh(): Mesh 'signet_hexagon' is in editmode` al cortar con la pieza en Edit Mode. La verificación de modo ya está en `execute`, pero **solo en la rama Arriba/Abajo**: la rama "Ambas partes" no la tiene.
 
 ### Fase 2 — Línea de contorno de la sección
 - Overlay GPU (ya existe infraestructura en `overlay.py`) que dibuja donde el plano toca la malla.
@@ -108,6 +118,7 @@ Descartado: portar el `.exe`, lib3mf (solo si algún día exportas 3MF), color/p
 - **Rendimiento**: contorno y tapa sobre 250k caras pueden arrastrar el viewport; hay que medir y, si hace falta, limitar por tamaño.
 - **Solid vs. Material Preview**: la variante por píxel no existe en Solid.
 - **Plano borrado a mano**: el modificador queda con el input vacío y dibuja un plano falso en el origen del mundo.
+- **Ctrl+Z en Edit Mode tras un corte fallido cerró Blender 5.2** (SEGV en `ED_undo_object_editmode_restore_helper`, volcado de 2026-10-12). No está probado que sea del addon. Guardar el `.blend` antes de cortar y no deshacer en Edit Mode tras un corte.
 - **Respaldo**: el repo ya tiene remoto en GitHub. Cada corrida de `correr_todo.sh` deja un respaldo fechado.
 
 ## 7. Decisiones
@@ -116,9 +127,11 @@ Resueltas:
 1. ¿Parto por la Fase 0? — Hecha.
 2. ¿Fase 1 elimina los drivers? — Hecha (v0.26.0), aunque los drivers no eran la causa.
 3. Fantasma del lado descartado: se dejó blanco translúcido por ahora.
+8. Corte con plano coplanar: se desplaza el plano 0,0005 mm hacia el lado conservado (Fase 1c). Hecha.
 
 Abiertas:
 4. ¿Quieres que el addon cambie el shading del viewport (Fase 4) o lo dejamos a tu elección? Se decide después de ver `diag_viewport.txt`.
 5. ¿Contorno + tapa en la misma entrega, o contorno primero?
 6. Si la hipótesis 5 se confirma: ¿el plano nace en el centro de la caja de la pieza? Propuesta mía; falta tu visto bueno y ver si el centro de caja es lo que esperas con piezas agrupadas.
-7. ¿Commiteas la corrección del test (caso 0 contra 0)? Es la única recomendación de commit pendiente.
+7. ¿Commiteas lo pendiente? Son tres cosas: la corrección del test de la Fase 1 (caso 0 contra 0), el parche de `cut.py` (Fase 1c) y `tests/test_cut_coplanar.py`.
+9. ¿Muevo la verificación de Edit Mode antes de la rama "Ambas partes" en `execute`? Propuesta mía; cambio de 3 líneas.
