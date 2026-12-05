@@ -36,8 +36,27 @@ TALLAS = ((1, 13.0), (2, 13.4), (3, 13.7), (4, 14.0), (5, 14.3), (6, 14.6), (7, 
           (23, 20.0), (24, 20.3), (25, 20.6), (26, 21.0), (27, 21.3), (28, 21.6), (29, 22.0),
           (30, 22.3), (31, 22.6), (32, 22.9), (33, 23.2), (34, 23.5), (35, 23.9), (36, 24.2))
 
-TALLAS_ITEMS = tuple((str(n), str(n), f"Talla {n} — ∅ interior {d} mm") for n, d in TALLAS)
+TALLAS_ITEMS = tuple((str(n), str(n), f"Talla {n} — ∅ interior {d} mm") for n, d in TALLAS) + (
+    ('MEDIDA', "A medida", "∅ interior libre, en mm: medias tallas u otros sistemas"),)
 DIAMETRO = {str(n): d for n, d in TALLAS}
+
+
+def diametro_interior(p):
+    """∅ interior en mm: el de la tabla, o el libre con `A medida`"""
+    return p.diametro if p.talla == 'MEDIDA' else DIAMETRO[p.talla]
+
+
+def talla_cercana(d):
+    """La talla chilena de la tabla con el ∅ más parecido a `d`"""
+    return min(TALLAS, key=lambda t: abs(t[1] - d))[0]
+
+
+def r_banda(p, a):
+    """Radio exterior de la banda pelada en el ángulo `a` (0 = arriba).
+
+    El refuerzo suma material arriba y se desvanece con un coseno hasta 0 abajo,
+    así `grosor` sigue significando el fondo del aro, que es la medida estructural."""
+    return diametro_interior(p) / 2.0 + p.grosor + p.refuerzo * (1.0 + math.cos(a)) / 2.0
 
 PERFILES = (
     ('MEDIA_CANA', "Media caña", "Exterior abombado, interior recto. El clásico"),
@@ -349,7 +368,8 @@ def _muestras_y(cortes, n):
 
 
 def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
-             huella=None, r_placa=None, cabeza='PLANA', crown=None):
+             huella=None, r_placa=None, cabeza='PLANA', crown=None,
+             abombado=1.0, bisel=0.6, confort=0.25):
     """Contorno cerrado de la sección, en (y, radio). Siempre devuelve 2*n_y puntos.
 
     El conteo tiene que ser el mismo en todas las secciones o el puenteado
@@ -381,7 +401,9 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
     # (domo de 1,40 mm con Alto 0,5 y de 2,50 mm con Alto 4). Una perilla que sube
     # el sello no puede curvar lo que tiene al lado. En la banda pura `crown` y
     # `grosor` valen lo mismo, así que ahí no cambia nada.
-    cana = min((grosor if crown is None else max(1e-4, crown)) * 0.55, medio * 0.9)
+    # Desde la v0.27.0 el alto del lomo es la perilla `Abombado`, en mm. El grosor
+    # de la banda queda sólo como tope: un domo más alto que la banda la perfora.
+    cana = min(abombado, grosor if crown is None else max(1e-4, crown), medio * 0.9)
     relieve = cabeza == 'RELIEVE'
     # `mezcla` vale 1 en la banda y 0 en la cara del sello: ya es el desvanecido de
     # "cuánto de esto es banda". `Perfil` manda sobre la banda y `Cabeza` sobre lo
@@ -395,10 +417,11 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
         bulto = cana * (1.0 - mezcla) + banda * mezcla
     else:
         bulto = banda if relieve else banda * mezcla
-    chaflan = min(grosor * 0.35, medio * 0.35) * mezcla if perfil == 'BISELADO' else 0.0
+    chaflan = min(bisel, medio * 0.35) * mezcla if perfil == 'BISELADO' else 0.0
     # El interior de confort NO se apaga bajo el sello: es la superficie que toca
-    # el dedo y tiene que ser igual en toda la vuelta.
-    confort = min(0.25, grosor * 0.2) if perfil == 'CONFORT' else 0.0
+    # el dedo y tiene que ser igual en toda la vuelta. Tope en medio grosor: más
+    # hondo y el abarrilado pincha el lomo.
+    confort = min(confort, grosor * 0.5) if perfil == 'CONFORT' else 0.0
     borde = max(0.0, 1.0 - chaflan / medio) if chaflan else 1.0
 
     if huella:
@@ -430,7 +453,14 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
         # topaba con la del sello. Pegada al canto, es una sola cinta.
         m = min(marco, max(0.0, w - q))
         t = min(1.0, q / w)
-        mitades.append((w, m, t, min(1.0, (w - m) / w), math.sqrt(max(0.0, 1.0 - t * t))))
+        s_m = min(1.0, (w - m) / w)
+        if m <= 1e-9 and chaflan:
+            # Sin marco —la banda pelada— el tramo del canto ES el chaflán, y
+            # arranca donde arranca él (nunca adentro de la cara del sello, `t`).
+            # Hasta la v0.26.0 se medía sobre la franja del marco, que acá mide 0,
+            # y el Biselado salía idéntico al Plano (847,7 mm³ los dos).
+            s_m = max(borde, t)
+        mitades.append((w, m, t, s_m, math.sqrt(max(0.0, 1.0 - t * t))))
 
     def lomo(y):
         i = 0 if y >= eje else 1
@@ -440,7 +470,9 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
         if arco > 1e-6 and v > t:
             r -= bulto * arco * arco * (1.0 - math.sqrt(max(0.0, 1.0 - v * v)) / arco)
         u = (v - s_m) / max(1e-9, 1.0 - s_m)
-        if v > s_m:
+        if v > s_m and m <= 1e-9:
+            r -= chaflan * u  # sin marco: ver `mitades`
+        elif v > s_m:
             r -= hondo * u
             # El chaflán del perfil se mide DESDE el marco, no desde el eje: si no,
             # en un sello asimétrico entra por debajo de la cara plana y se la come.
@@ -512,7 +544,7 @@ def construir(p):
     Devuelve `(bm, huella_partida)`: lo segundo avisa que el sello elegido no se
     puede representar a este ángulo.
     """
-    r_int = DIAMETRO[p.talla] / 2.0
+    r_int = diametro_interior(p) / 2.0
 
     def w_banda(a):
         """Semiancho de la banda en ese ángulo.
@@ -527,11 +559,8 @@ def construir(p):
     n_y = _MUESTRAS_Y[n]
     masa = min(0.9, p.masa)
 
-    # La banda deja de ser un cilindro: el refuerzo suma material arriba y se
-    # desvanece con un coseno hasta 0 abajo, así `grosor` sigue significando lo
-    # mismo que antes — el fondo del aro, que es la medida estructural.
-    def r_banda(a):
-        return r_int + p.grosor + p.refuerzo * (1.0 + math.cos(a)) / 2.0
+    def r_banda_p(a):
+        return r_banda(p, a)
 
     con_top = p.top != 'NINGUNO'
     partida = False
@@ -542,7 +571,7 @@ def construir(p):
         x_min = min(q[0] for q in contorno)
         x_max = max(q[0] for q in contorno)
         eps = 1e-6 * max(1e-4, x_max - x_min)
-        z_placa = r_banda(0.0) + p.top_alto
+        z_placa = r_banda_p(0.0) + p.top_alto
         # Los extremos del contorno: es lo que `masa` sostiene alrededor del sello.
         y0_top = min(q[1] for q in contorno)
         y1_top = max(q[1] for q in contorno)
@@ -576,11 +605,11 @@ def construir(p):
             # salía con un bulto y un pellizco. Sobre una recta no puede pasar.
             # Con refuerzo la banda ya no es un círculo, así que el punto de
             # tangencia se busca con un punto fijo: converge en un par de vueltas.
-            r0 = r_banda(0.0)
+            r0 = r_banda_p(0.0)
             a_t = lim
             for _ in range(6):
                 a_t = lim + math.acos(min(1.0, r0 / r_p))
-                r0 = r_banda(a_t)
+                r0 = r_banda_p(a_t)
             # La huella EN el borde: pasado `lim` el sello deja de existir, pero
             # el ancho no puede caer de golpe de ahí a nada. El rectángulo llega al
             # borde con 6 mm de huella y ese salto era un vértice en planta.
@@ -620,7 +649,7 @@ def construir(p):
         mezcla, marco = 1.0, 0.0
         w_b = w_banda(a)
         if not con_top:
-            y0, y1, r_ext = -w_b, w_b, r_banda(a)
+            y0, y1, r_ext = -w_b, w_b, r_banda_p(a)
         else:
             lim, a_t, r0, borde0, borde1 = lados[1 if d >= 0 else -1]
             if p.cabeza == 'RELIEVE':
@@ -629,7 +658,7 @@ def construir(p):
                 # la placa se SUMA encima donde la huella la tapa. Por eso la pared
                 # sale vertical en todo el contorno —los extremos incluidos— y no
                 # hay hombro que `Masa` o `Cintura` puedan mover.
-                r_ext = r_banda(a)
+                r_ext = r_banda_p(a)
                 if a <= lim + 1e-9:
                     huella = _huella(z_placa * math.tan(d))
                     r_placa = z_placa / math.cos(a)
@@ -640,7 +669,7 @@ def construir(p):
                 else:
                     y0, y1 = -w_b, w_b
             elif a >= a_t:
-                y0, y1, r_ext = -w_b, w_b, r_banda(a)
+                y0, y1, r_ext = -w_b, w_b, r_banda_p(a)
             else:
                 mezcla = _suave(a / a_t)
                 r_placa = z_placa / math.cos(a)
@@ -675,8 +704,8 @@ def construir(p):
                     # `cintura` tira la recta hacia la banda con un bombo que vale
                     # 0 en los dos extremos: ni el borde del sello ni el punto de
                     # tangencia se mueven, así no se pierde la continuidad.
-                    r_ext = recta - p.cintura * (recta - r_banda(a)) * math.sin(math.pi * uu)
-                    r_ext = max(r_ext, r_banda(a))
+                    r_ext = recta - p.cintura * (recta - r_banda_p(a)) * math.sin(math.pi * uu)
+                    r_ext = max(r_ext, r_banda_p(a))
                     # Pasado el borde la huella no desaparece de golpe: se achica.
                     # Si no, el lomo pasa de estar sostenido casi hasta el canto a
                     # ser una media caña entera, y eso es una cornisa de 2,7 mm —
@@ -694,7 +723,8 @@ def construir(p):
         base_y = w_b + ((y1 - y0) / 2.0 - w_b) * p.pared
         sec = _seccion(p.perfil, r_int, y0, y1, r_max, n_y, base_y, marco, mezcla,
                        huella, r_placa if r_placa is not None else
-                       (r_max if huella else None), p.cabeza, r_banda(a) - r_int)
+                       (r_max if huella else None), p.cabeza, r_banda_p(a) - r_int,
+                       p.abombado, p.bisel, p.confort)
         s, c = math.sin(th), math.cos(th)
         anillos.append([bm.verts.new((r * s, y, r * c)) for y, r in sec])
 
@@ -746,10 +776,23 @@ def _reconstruir(self, context):
     # callback `update=` y entraría en bucle. Escribir por clave toca la
     # ID-property directo y no dispara nada.
     self["aviso_huella"] = partida
-    # `calc_volume` mide la malla LOCAL: si el objeto está escalado, el peso real no
-    # es ése. El determinante de la matriz de mundo es el factor de escala al cubo,
-    # que es justo lo que hay que multiplicar.
-    self["volumen"] = volumen * abs(obj.matrix_world.determinant())
+    fijar_escala(obj)
+    from . import texto
+    texto.reconstruir_de(obj)
+    # Con la escala en 1 la malla local ES la medida real, así que el volumen
+    # tampoco necesita el determinante de la matriz de mundo (hasta la v0.26.0 sí).
+    self["volumen"] = volumen
+
+
+def fijar_escala(obj):
+    """La talla es una medida absoluta: un anillo vivo no se escala.
+
+    Escalar el objeto agrandaba el agujero con todo lo demás —×1,1 sobre una talla
+    14 daba 18,9 mm de ∅ con el panel diciendo 17,2—. El lock hace que `S` no
+    haga nada; y si la escala ya venía cambiada (un .blend anterior, o tocada a
+    mano en el N-panel) vuelve a 1: manda la perilla, no el objeto."""
+    from . import vivo  # el bloqueo vive en un solo lugar (ver vivo.py)
+    vivo.bloquear_escala(obj)
 
 
 class SIRO_PG_ring(bpy.types.PropertyGroup):
@@ -765,17 +808,34 @@ class SIRO_PG_ring(bpy.types.PropertyGroup):
         default='14',
         update=_reconstruir,
     )
+    diametro: bpy.props.FloatProperty(
+        name="∅ interior", description="Diámetro interior libre, con la talla en `A medida`",
+        default=17.2, min=8.0, unit='LENGTH', update=_reconstruir,
+    )
     perfil: bpy.props.EnumProperty(
         name="Perfil", description="Forma de la sección de la banda",
         items=PERFILES, default='MEDIA_CANA', update=_reconstruir,
     )
+    abombado: bpy.props.FloatProperty(
+        name="Abombado", description="Alto del lomo de la media caña sobre el canto. "
+                                     "Tope: el grosor de la banda",
+        default=1.0, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    bisel: bpy.props.FloatProperty(
+        name="Bisel", description="Tamaño del chaflán de los cantos exteriores",
+        default=0.6, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    confort: bpy.props.FloatProperty(
+        name="Confort", description="Cuánto se abarrila el interior. Tope: medio grosor",
+        default=0.25, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
     ancho: bpy.props.FloatProperty(
         name="Ancho", description="Ancho de la banda, a lo largo del dedo",
-        default=4.0, min=0.6, soft_max=12.0, unit='LENGTH', update=_reconstruir,
+        default=4.0, min=0.6, unit='LENGTH', update=_reconstruir,
     )
     grosor: bpy.props.FloatProperty(
         name="Grosor", description="Espesor de la banda en dirección radial",
-        default=1.8, min=0.4, soft_max=6.0, unit='LENGTH', update=_reconstruir,
+        default=1.8, min=0.4, unit='LENGTH', update=_reconstruir,
     )
     top: bpy.props.EnumProperty(
         name="Top", description="Forma del sello. Sin top deja la banda sola",
@@ -783,15 +843,15 @@ class SIRO_PG_ring(bpy.types.PropertyGroup):
     )
     top_largo: bpy.props.FloatProperty(
         name="Largo", description="Medida del sello a lo largo del anillo",
-        default=14.0, min=1.0, soft_max=30.0, unit='LENGTH', update=_reconstruir,
+        default=14.0, min=1.0, unit='LENGTH', update=_reconstruir,
     )
     top_ancho: bpy.props.FloatProperty(
         name="Ancho del top", description="Medida del sello a lo largo del dedo",
-        default=9.0, min=1.0, soft_max=30.0, unit='LENGTH', update=_reconstruir,
+        default=9.0, min=1.0, unit='LENGTH', update=_reconstruir,
     )
     top_alto: bpy.props.FloatProperty(
         name="Alto", description="Material del sello por encima de la banda",
-        default=1.5, min=0.1, soft_max=8.0, unit='LENGTH', update=_reconstruir,
+        default=1.5, min=0.1, unit='LENGTH', update=_reconstruir,
     )
     pared: bpy.props.FloatProperty(
         name="Pared",
@@ -815,13 +875,13 @@ class SIRO_PG_ring(bpy.types.PropertyGroup):
         name="Marco",
         description="Ancho del bisel que bordea la cara del sello y baja por los hombros. "
                     "En 0 el sello va a canto vivo. La cara conserva Largo × Ancho: el marco va por afuera",
-        default=0.6, min=0.0, soft_max=3.0, unit='LENGTH', update=_reconstruir,
+        default=0.6, min=0.0, unit='LENGTH', update=_reconstruir,
     )
     redondeo: bpy.props.FloatProperty(
         name="Redondeo",
         description="Radio de las esquinas del sello. Exacto en el rectángulo, el hexágono "
                     "y el canto del escudo. Sin efecto en óvalo, círculo y corazón",
-        default=1.5, min=0.0, soft_max=8.0, unit='LENGTH', update=_reconstruir,
+        default=1.5, min=0.0, unit='LENGTH', update=_reconstruir,
     )
     giro: bpy.props.FloatProperty(
         name="Giro", description="Gira el sello sobre la cara del anillo. 90° pone a lo ancho lo que estaba a lo largo",
@@ -841,7 +901,7 @@ class SIRO_PG_ring(bpy.types.PropertyGroup):
     )
     refuerzo: bpy.props.FloatProperty(
         name="Refuerzo", description="Grosor extra en la mitad de arriba del aro, que se desvanece hacia el fondo. `Grosor` sigue siendo la banda de abajo",
-        default=1.0, min=0.0, soft_max=4.0, unit='LENGTH', update=_reconstruir,
+        default=1.0, min=0.0, unit='LENGTH', update=_reconstruir,
     )
     aviso_huella: bpy.props.BoolProperty(
         name="Huella partida", default=False, options={'HIDDEN'},
@@ -896,10 +956,10 @@ class SIRO_OT_ring_apply(bpy.types.Operator):
             and obj.siro_ring.activo
 
     def execute(self, context):
-        from . import boolean_ops
+        from . import boolean_ops, vivo
 
         obj = context.active_object
-        obj.siro_ring.activo = False
+        vivo.congelar(obj)  # ya es una malla más: escala libre
         abiertas = boolean_ops._open_edge_count(obj)
         if abiertas:
             self.report({'WARNING'}, f"El anillo quedó con {abiertas} aristas abiertas")

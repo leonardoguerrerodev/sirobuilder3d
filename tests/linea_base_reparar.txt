@@ -1,0 +1,72 @@
+Blender 5.2.2 LTS (hash unknown built 2026-09-15 00:00:00)
+
+== Escala horneada
+  (saltado: todavía no existe _hornear_escala)
+
+== Casos armados
+  agujero            antes          abiertas=   12 cruces=    0 vol=   517.36 ref=   519.09 caras=   1274 desvío=0.000  rota
+Info: Removed: 1 vertices, 6 edges, 0 faces
+Info: No degenerate geometry found
+Info: Removed 0 vertices
+Info: Agujeros 1 → 0 · aristas abiertas 12 → 0 · cruces 0 → 0 (tapada) — imprimible ✓
+  agujero            reparada       abiertas=    0 cruces=    0 vol=   519.06 ref=   519.09 caras=   1275 desvío=0.000  SANA
+  grieta             antes          abiertas=  190 cruces=    0 vol=   519.16 ref=   519.28 caras=   1375 desvío=0.000  rota
+Info: Removed: 0 vertices, 0 edges, 0 faces
+Info: Removed: 18 vertices, 25 edges, 7 faces
+Info: Removed 0 vertices
+Info: Agujeros 2 → 0 · aristas abiertas 190 → 0 · cruces 0 → 0 (tapada) — imprimible ✓
+  grieta             reparada       abiertas=    0 cruces=    0 vol=   519.09 ref=   519.28 caras=   1370 desvío=0.000  SANA
+  al_reves           antes          abiertas=    0 cruces=    0 vol=  -519.87 ref=   519.83 caras=   1152 desvío=0.000  rota
+Info: La malla ya está cerrada y sin cruces (1152 caras) — imprimible ✓
+  al_reves           reparada       abiertas=    0 cruces=    0 vol=  -519.87 ref=   519.83 caras=   1152 desvío=0.000  rota
+  mezclada           antes          abiertas=    0 cruces=    0 vol=   160.12 ref=   519.83 caras=   1152 desvío=0.000  rota
+Info: La malla ya está cerrada y sin cruces (1152 caras) — imprimible ✓
+  mezclada           reparada       abiertas=    0 cruces=    0 vol=   160.12 ref=   519.83 caras=   1152 desvío=0.000  rota
+  encimadas          antes          abiertas=    0 cruces=  220 vol=  1039.74 ref=   815.84 caras=   2304 desvío=0.000  rota
+Info: Agujeros 0 → 0 · aristas abiertas 0 → 0 · cruces 220 → 0 (cruces unidos, rehecha por vóxeles de 0.035 mm) — imprimible ✓
+  encimadas          reparada       abiertas=    0 cruces=    0 vol=   815.88 ref=   815.84 caras= 530626 desvío=0.000  SANA
+  pellizco           antes          abiertas=    1 cruces=    0 vol=   128.00 ref=   128.00 caras=     12 desvío=0.000  rota
+Info: Removed: 0 vertices, 0 edges, 0 faces
+Info: No degenerate geometry found
+Info: Removed 0 vertices
+Info: Agujeros 0 → 0 · aristas abiertas 1 → 0 · cruces 0 → 0 (tapada) — imprimible ✓
+  pellizco           reparada       abiertas=    0 cruces=    0 vol=    64.00 ref=   128.00 caras=      6 desvío=0.000  rota
+  relieve_plano      tras operar    abiertas=    0 cruces=    0 vol=   830.09 ref=   829.89 caras= 732545 desvío=0.000  SANA
+Info: La malla ya está cerrada y sin cruces (732545 caras) — imprimible ✓
+  relieve_plano      reparada       abiertas=    0 cruces=    0 vol=   830.09 ref=   829.89 caras= 732545 desvío=0.000  SANA
+  relieve_forma      tras operar    abiertas=    0 cruces=    5 vol=   190.86 ref=   190.83 caras= 159616 desvío=0.000  rota
+Info: La malla ya está cerrada y sin cruces (159616 caras) — imprimible ✓
+  relieve_forma      reparada       abiertas=    0 cruces=    5 vol=   190.86 ref=   190.83 caras= 159616 desvío=0.000  rota
+Info: 1 piezas fusionadas con fusion_relieve
+  fusion_relieve     tras operar    abiertas=    0 cruces=    0 vol=   938.85 ref=   938.68 caras= 670079 desvío=0.000  SANA
+Info: La malla ya está cerrada y sin cruces (670079 caras) — imprimible ✓
+  fusion_relieve     reparada       abiertas=    0 cruces=    0 vol=   938.85 ref=   938.68 caras= 670079 desvío=0.000  SANA
+  sano_esfera        antes          abiertas=    0 cruces=    0 vol=   519.87 ref=   519.83 caras=   1152 desvío=0.000  SANA
+Info: La malla ya está cerrada y sin cruces (1152 caras) — imprimible ✓
+  sano_esfera        reparada       abiertas=    0 cruces=    0 vol=   519.87 ref=   519.83 caras=   1152 desvío=0.000  SANA
+  [OK ] sano_esfera: Reparar no la toca caras 1152 → 1152, vol 519.87 → 519.87
+Warning: La escena no está en mm: el anillo mide bien igual, pero los paneles no lo muestran en mm
+  sano_anillo        antes          abiertas=    0 cruces=    0 vol=  1023.30 ref=  1022.77 caras=   7440 desvío=0.000  SANA
+Info: La malla ya está cerrada y sin cruces (7440 caras) — imprimible ✓
+  sano_anillo        reparada       abiertas=    0 cruces=    0 vol=  1023.30 ref=  1022.77 caras=   7440 desvío=0.000  SANA
+  [OK ] sano_anillo: Reparar no la toca caras 7440 → 7440, vol 1023.30 → 1023.30
+
+== Piezas reales de Leo
+  Relieve.001        antes          abiertas=    0 cruces=   44 vol=   338.08 ref=        — caras=  22559 desvío=0.000  rota
+Info: Agujeros 0 → 0 · aristas abiertas 0 → 0 · cruces 527 → 0 (rehecha por vóxeles de 0.038 mm) — imprimible ✓
+  Relieve.001        reparada       abiertas=    0 cruces=    0 vol=   244.20 ref=        — caras=   1180 desvío=0.386  rota
+  Relieve.003        antes          abiertas=    0 cruces=  146 vol=     1.26 ref=        — caras=   4089 desvío=0.000  rota
+Info: Agujeros 0 → 0 · aristas abiertas 0 → 0 · cruces 145 → 0 (rehecha por vóxeles de 0.026 mm) — imprimible ✓
+  Relieve.003        reparada       abiertas=    0 cruces=    0 vol=     0.46 ref=        — caras=    536 desvío=0.097  rota
+  Relieve.004        antes          abiertas=    0 cruces=    0 vol=   134.17 ref=        — caras=   8856 desvío=0.000  SANA
+Info: Agujeros 0 → 0 · aristas abiertas 0 → 0 · cruces 13 → 0 (rehecha por vóxeles de 0.040 mm) — imprimible ✓
+  Relieve.004        reparada       abiertas=    0 cruces=    0 vol=   120.38 ref=        — caras=   1660 desvío=0.147  rota
+  Relieve.011        antes          abiertas=    0 cruces=  133 vol=    55.78 ref=        — caras=  11132 desvío=0.000  rota
+Info: Agujeros 0 → 0 · aristas abiertas 0 → 0 · cruces 99 → 0 (rehecha por vóxeles de 0.037 mm) — imprimible ✓
+  Relieve.011        reparada       abiertas=    0 cruces=    0 vol=    53.47 ref=        — caras=   2272 desvío=0.048  SANA
+  Anillo.003         antes          abiertas=    0 cruces=  264 vol=     0.00 ref=        — caras=  80913 desvío=0.000  rota
+Info: Agujeros 0 → 0 · aristas abiertas 0 → 0 · cruces 161 → 0 (rehecha por vóxeles de 0.053 mm) — imprimible ✓
+  Anillo.003         reparada       abiertas=    0 cruces=    0 vol=  1202.76 ref=        — caras= 828368 desvío=0.000  SANA
+
+SANAS TRAS REPARAR: 9 de 16
+RESULTADO: 7 FALLAS: ['al_reves no queda sana', 'mezclada no queda sana', 'pellizco no queda sana', 'relieve_forma no queda sana', 'Relieve.001 no queda sana', 'Relieve.003 no queda sana', 'Relieve.004 no queda sana']

@@ -6,3 +6,4 @@ __pycache__/
 respaldo_siro_*/
 resultado_fase1.txt
 diag_fantasma_*.txt
+.backup_pre_lock/

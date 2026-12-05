@@ -31,7 +31,7 @@ import bmesh
 import bpy
 from mathutils import Vector
 
-from . import cut, ghost_preview
+from . import cut, ghost_preview, vivo
 from .boolean_ops import (
     _apply_bool,
     _apply_pending_modifiers,
@@ -168,9 +168,9 @@ def extrude_down(context, obj, plane_z, base_z=0.0, res=256):
 
 
 class SIRO_OT_extrude_plane(bpy.types.Operator):
-    """Pone el plano de altura sobre la pieza activa; muévelo (G, o escribe la altura) y pulsa Extrudir hacia abajo"""
+    """Pone el plano de relleno sobre la pieza activa; muévelo (G, o escribe la altura) y pulsa Rellenar hacia abajo"""
     bl_idname = "siro.extrude_plane"
-    bl_label = "Plano de altura"
+    bl_label = "Plano de relleno"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -211,7 +211,7 @@ class SIRO_OT_extrude_plane(bpy.types.Operator):
 class SIRO_OT_extrude_down(bpy.types.Operator):
     """Rellena hacia abajo: lo que se ve de la pieza desde arriba baja recto hasta el fondo y se une a ella, sin cortarla"""
     bl_idname = "siro.extrude_down"
-    bl_label = "Extrudir hacia abajo"
+    bl_label = "Rellenar hacia abajo"
     bl_options = {'REGISTER', 'UNDO'}
 
     resolucion: bpy.props.EnumProperty(
@@ -275,5 +275,6 @@ class SIRO_OT_extrude_down(bpy.types.Operator):
         bpy.ops.object.select_all(action='DESELECT')
         target.select_set(True)
         context.view_layer.objects.active = target
+        vivo.congelar(target)  # el relleno ya modificó la malla
         self.report({'INFO'}, f"Rellenado desde {plane_z:.2f} mm hasta {base_z:.2f} mm")
         return {'FINISHED'}

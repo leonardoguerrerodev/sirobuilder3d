@@ -11,9 +11,12 @@ Tres piezas, en el orden en que se usan:
   Displace, y de ahí a malla sólida fusionable.
 """
 
+import math
+
 import bmesh
 import bpy
 import numpy as np
+from mathutils import Vector
 from bpy_extras.io_utils import ImportHelper
 
 from . import extrude_down
@@ -65,7 +68,136 @@ def crear_relieve(context, img, escala=2.5):
     disp.texture_coords = 'LOCAL'
     disp.mid_level = 0.5
     disp.strength = 1.0
+    ajustar_bordes(context, obj)
     return obj
+
+
+def ajustar_bordes(context, obj, eps=0.35, salto=0.2, canto=30.0):
+    """Pega los vértices de cada acantilado a la curva real de la imagen.
+
+    Con una silueta nítida (un PNG en blanco y negro, un logo), la grilla arma la
+    pared como una escalera de celdas que miran solo hacia ±X o ±Y. La forma es
+    fiel (±media celda, 0,004 mm), pero con luz se ve a rayas, como una malla
+    pobre (gota de Leo, 5-dic-2026). Aquí cada arista de la grilla que cruza un
+    acantilado busca, por bisección sobre la textura, dónde corta la curva. Sus
+    dos vértices se ponen a cada lado de ese punto, separados a lo largo de la
+    normal de la curva: el canto y el pie de la pared quedan paralelos a ella.
+    Las aristas de canto se marcan vivas y el resto se sombrea suave.
+
+    Cada vértice movido tiene que seguir leyendo la altura que leía. Si no
+    (dos cruces muy juntos, un trazo más fino que una celda), queda en la grilla.
+    Se rehace desde la grilla regular cada vez que cambia la imagen.
+    """
+    disp = obj.modifiers.get(DISP_MOD)
+    tex = disp.texture if disp else None
+    me = obj.data
+    n = len(me.vertices)
+    R = round(math.sqrt(n))
+    if tex is None or getattr(tex, "image", None) is None or R * R != n or R < 3:
+        return
+    ev = tex.evaluate
+    paso = 2.0 / (R - 1)
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=R - 1, y_segments=R - 1, size=1.0)
+    bm.to_mesh(me)
+    bm.free()
+    co = np.empty(n * 3, np.float32)
+    me.vertices.foreach_get('co', co)
+    co = co.reshape(-1, 3)
+
+    def alturas():
+        e = obj.evaluated_get(context.evaluated_depsgraph_get())
+        m = e.to_mesh()
+        z = np.empty(n * 3, np.float32)
+        m.vertices.foreach_get('co', z)
+        e.to_mesh_clear()
+        return z.reshape(-1, 3)[:, 2]
+    z = alturas()
+    rango = float(z.max() - z.min())
+    if rango <= 0:
+        return
+    ij = np.round((co[:, :2] + 1) / paso).astype(int)
+    grilla = np.empty((R, R), int)
+    grilla[ij[:, 1], ij[:, 0]] = np.arange(n)
+    pares = np.concatenate([np.stack([grilla[:, :-1].ravel(), grilla[:, 1:].ravel()], 1),
+                            np.stack([grilla[:-1, :].ravel(), grilla[1:, :].ravel()], 1)])
+    acantilados = pares[np.abs(z[pares[:, 0]] - z[pares[:, 1]]) > salto * rango]
+    if not len(acantilados):
+        return
+    suma = np.zeros((n, 2))
+    cuenta = np.zeros(n)
+    h = paso * 0.25
+    for a, b in acantilados.tolist():
+        A = Vector((co[a, 0], co[a, 1], 0.0))
+        B = Vector((co[b, 0], co[b, 1], 0.0))
+        ea, eb = ev(A)[0], ev(B)[0]
+        medio, lo, hi = (ea + eb) / 2, 0.0, 1.0
+        for _ in range(10):
+            t = (lo + hi) / 2
+            if (ev(A.lerp(B, t))[0] - medio) * (ea - medio) > 0:
+                lo = t
+            else:
+                hi = t
+        P = A.lerp(B, (lo + hi) / 2)
+        g = Vector((ev((P.x + h, P.y, 0))[0] - ev((P.x - h, P.y, 0))[0],
+                    ev((P.x, P.y + h, 0))[0] - ev((P.x, P.y - h, 0))[0], 0.0))
+        if g.length < 1e-9:
+            g = B - A
+        g.normalize()
+        if g.dot(B - A) < 0:
+            g = -g
+        d = g * paso * eps
+        suma[a] += (P - d).xy
+        cuenta[a] += 1
+        suma[b] += (P + d).xy
+        cuenta[b] += 1
+    # el contorno de la placa se queda donde está: la placa sigue rectangular
+    cuenta[(ij == 0).any(1) | (ij == R - 1).any(1)] = 0
+    k = np.where(cuenta > 0)[0]
+    nuevo = suma[k] / cuenta[k, None]
+    vale = np.array([abs(ev((x, y, 0.0))[0] - ev((co[i, 0], co[i, 1], 0.0))[0]) < 0.1
+                     for i, (x, y) in zip(k.tolist(), nuevo.tolist())], bool)
+    co[k[vale], :2] = nuevo[vale]
+    # Las celdas del acantilado se parten aquí, no al dibujar: en la celda de la
+    # esquina de un escalón, la diagonal que toca al vértice solitario baja en
+    # rampa hasta la celda vecina, y deja un triángulo de 1 mm de alto y 0,01 de
+    # ancho mirando a cualquier lado. Con la altura puesta, la diagonal más
+    # corta es la que corre a lo largo de la pared.
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.verts.ensure_lookup_table()
+    for v in bm.verts:
+        v.co = (co[v.index, 0], co[v.index, 1], z[v.index])
+    corte = salto * rango
+    caras = [f for f in bm.faces if np.ptp([z[v.index] for v in f.verts]) > corte]
+    bmesh.ops.triangulate(bm, faces=caras, quad_method='SHORT_EDGE')
+    for v in bm.verts:
+        v.co.z = 0.0
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+
+    # sombreado: suave en la pared, que ahora sigue la curva; vivo en los cantos
+    e = obj.evaluated_get(context.evaluated_depsgraph_get())
+    marcar_cantos(me, e.to_mesh(), canto)
+    e.to_mesh_clear()
+
+
+def marcar_cantos(me, forma=None, grados=30.0):
+    """Sombreado suave con los cantos vivos: arista viva donde las caras doblan más
+    de `grados`, medido en `forma` (la malla evaluada, si el Displace sigue vivo:
+    misma topología). Hay que rehacerlo al Aplicar: el Solidify y el sellado crean
+    aristas nuevas, sin marcar, y el sombreado de la pared se corría a la cara de
+    arriba como dientes de píxel en el contorno (Relieve_ de Leo, 5-dic-2026)."""
+    bm = bmesh.new()
+    bm.from_mesh(forma if forma is not None else me)
+    tope = math.radians(grados)
+    vivo = np.array([not ed.is_manifold or ed.calc_face_angle(0.0) > tope for ed in bm.edges], bool)
+    bm.free()
+    me.shade_smooth()  # primero: shade_smooth borra las aristas vivas
+    capa = me.attributes.get("sharp_edge") or me.attributes.new("sharp_edge", 'BOOLEAN', 'EDGE')
+    capa.data.foreach_set("value", vivo)
+    me.update()
 
 
 # --- producir el depthmap ---------------------------------------------------
@@ -234,7 +366,7 @@ class SIRO_OT_depthmap_relief(bpy.types.Operator, ImportHelper):
 class SIRO_OT_prep_depthmap(bpy.types.Operator):
     """Convierte la imagen a color del relieve en un depthmap: recorta la silueta, la abomba y usa la luminancia como detalle"""
     bl_idname = "siro.prep_depthmap"
-    bl_label = "Preparar depthmap"
+    bl_label = "Preparar mapa de alturas"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -260,6 +392,7 @@ class SIRO_OT_prep_depthmap(bpy.types.Operator):
             return {'CANCELLED'}
 
         tex.image = escribir_depth(f"{origen.name}_depth", alto, fuente=origen.name)
+        ajustar_bordes(context, context.active_object)  # otra imagen, otros acantilados
         if hubo_alpha:
             self.report({'INFO'}, f"Depthmap de {alto.shape[1]}×{alto.shape[0]} desde el alpha de la imagen")
         else:
@@ -387,4 +520,13 @@ class SIRO_OT_apply_relief(bpy.types.Operator):
         bm.to_mesh(obj.data)
         bm.free()
         obj.data.update()
+        # ya es malla: la escala de la lámina pasa a ella, así lo que venga
+        # después (Medida, cortes, Reparar) trabaja en mm de verdad
+        from .boolean_ops import _hornear_escala
+        from .repair import sellar
+        _hornear_escala(obj)
+        aviso = sellar(context, obj)
+        marcar_cantos(obj.data)
+        if aviso:
+            self.report({'WARNING'} if "pasa Reparar" in aviso else {'INFO'}, "Relieve aplicado" + aviso)
         return {'FINISHED'}

@@ -2,6 +2,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
+from . import vivo
 from .boolean_ops import _make_single_user
 
 
@@ -53,4 +54,5 @@ class SIRO_OT_mirror(bpy.types.Operator):
         bm.to_mesh(obj.data)
         bm.free()
         obj.data.update()
+        vivo.congelar(obj)  # la malla cambió: un anillo vivo se reconstruiría sin el espejo
         return {'FINISHED'}

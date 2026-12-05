@@ -24,6 +24,7 @@ import bpy
 from mathutils import Vector
 from mathutils.geometry import tessellate_polygon
 
+from . import vivo
 from .boolean_ops import (
     _apply_bool,
     _apply_pending_modifiers,
@@ -32,6 +33,7 @@ from .boolean_ops import (
 )
 
 CUTTER_NAME = "SiroCortador"
+ultimo_sello = ""  # lo que hizo la red de seguridad en el último corte (lo agrega el report)
 
 SHAPES = (
     ('LASSO', "Lazo", "Trazo a mano alzada; se cierra solo al soltar", 'GREASEPENCIL'),
@@ -265,6 +267,12 @@ def apply_shape_cut(context, target, rays, action='TRIM', keep='IN'):
     finally:
         _discard(cutter)
 
+    global ultimo_sello
+    from .repair import sellar
+    ultimo_sello = ""
+    for obj in resultado:
+        vivo.congelar(obj)  # recorte/partición hechos: ya no es paramétrico (SPLIT copia el bloqueo)
+        ultimo_sello = sellar(context, obj) or ultimo_sello
     bpy.ops.object.select_all(action='DESELECT')
     for obj in resultado:
         obj.select_set(True)
@@ -505,4 +513,4 @@ Escape o clic derecho cancela sin tocar la pieza"""
         if not target.data.vertices:
             self.report({'WARNING'}, "El corte dejó la pieza vacía — ¿la forma quedó fuera de la pieza?")
         else:
-            self.report({'INFO'}, f"{verbo} con {len(puntos)} puntos de contorno")
+            self.report({'INFO'}, f"{verbo} con {len(puntos)} puntos de contorno{ultimo_sello}")

@@ -1,14 +1,15 @@
-"""Toolbar de SiroBuilder: una sola pestaña, secciones al ras.
+"""Toolbar de SiroBuilder: una sola pestaña, 6 secciones por etapa del trabajo.
 
-Antes había dos pestañas (`SiroBuilder` y `SiroLab`) y las secciones colgaban de
-un panel contenedor que repetía el nombre de la pestaña. Las dos cosas se
-fueron: en un N-panel angosto, cada nivel de anidamiento cuesta ancho, y una
-pestaña de laboratorio solo tiene sentido mientras la herramienta está en prueba.
+Vista y ayudas (siempre) → Pieza en edición (contextual) → Crear → Colocar →
+Cortar y rellenar → Malla → Peso. Las secciones que no aplican a la selección actual
+no se dibujan (`poll`), así no se apilan avisos de "selecciona una pieza".
 """
+
+import math
 
 import bpy
 
-from ..operators import camera_nav, cut, depthmap_relief, extrude_down, ring, select_mark, shape_cut
+from ..operators import camera_nav, cut, depthmap_relief, extrude_down, gema, ring, simplify, select_mark, shape_cut, snap_dock, texto, vivo, weight
 from . import iconos, overlay
 
 
@@ -26,6 +27,54 @@ class SIRO_OT_scene_mm(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def flechas_locales(scene):
+    return scene.transform_orientation_slots[0].type == 'LOCAL'
+
+
+class SIRO_OT_flechas_locales(bpy.types.Operator):
+    """Flechas de la pieza: el gizmo y G X/Y/Z siguen los ejes de la pieza (una gema girada se asoma en diagonal, el plano de corte se corre por su normal). Otro clic: ejes del mundo"""
+    bl_idname = "siro.flechas_locales"
+    bl_label = "Flechas de la pieza"
+
+    def execute(self, context):
+        # Es la orientación de transformación nativa (Global ⇄ Local): vale para
+        # todo objeto, y Blender la guarda con el .blend
+        slot = context.scene.transform_orientation_slots[0]
+        slot.type = 'GLOBAL' if slot.type == 'LOCAL' else 'LOCAL'
+        return {'FINISHED'}
+
+
+def _vista3d(context):
+    sp = context.space_data
+    if sp is not None and sp.type == 'VIEW_3D':
+        return sp
+    area = next((a for a in context.screen.areas if a.type == 'VIEW_3D'), None) if context.screen else None
+    return area.spaces[0] if area else None
+
+
+def vista_realista(context):
+    sp = _vista3d(context)
+    return sp is not None and sp.shading.type == 'MATERIAL'
+
+
+class SIRO_OT_vista_realista(bpy.types.Operator):
+    """Vista realista: las gemas se ven transparentes, refractan y destellan en las facetas, y el metal brilla (Material Preview con trazado de rayos). Otro clic: vista Sólida, la liviana para trabajar"""
+    bl_idname = "siro.vista_realista"
+    bl_label = "Vista realista"
+
+    def execute(self, context):
+        sp = _vista3d(context)
+        if sp is None:
+            return {'CANCELLED'}
+        if sp.shading.type == 'MATERIAL':
+            sp.shading.type = 'SOLID'
+        else:
+            # sin trazado de rayos EEVEE no refracta: la gema se vería lechosa
+            context.scene.eevee.use_raytracing = True
+            sp.shading.type = 'MATERIAL'
+        return {'FINISHED'}
+
+
 BOTON = 1.5  # alto único para todos los botones de acción
 EJES = ('X', 'Y', 'Z')
 
@@ -40,10 +89,12 @@ def _aviso(layout, texto, icono='INFO'):
     layout.box().label(text=texto, icon=icono)
 
 
-def _sin_pieza(layout, verbo):
-    """Aviso de estado vacío. Sin esto los botones simplemente no responden y el
-    panel parece roto — pasó con el corte por forma y costó una sesión."""
-    _aviso(layout, f"Selecciona una pieza para {verbo}", 'ERROR')
+def _par(layout, data, a, b, texto_a=None, texto_b=None):
+    """Dos perillas hermanas en una fila, con el nombre dentro del campo"""
+    fila = layout.row(align=True)
+    fila.use_property_split = False
+    for prop, t in ((a, texto_a), (b, texto_b)):
+        fila.prop(data, prop, **({} if t is None else {"text": t}))
 
 
 # Las que Blender rellena desde el CONTEXTO en el `invoke` del operador (el
@@ -76,24 +127,74 @@ def _boton(layout, idname, **kwargs):
             continue
         if prop.identifier in _PROPS_DE_CONTEXTO:
             continue
-        try:
-            setattr(op, prop.identifier, prop.default)
-        except (TypeError, AttributeError):
-            pass  # punteros y colecciones no tienen default asignable
+        valor = tuple(prop.default_array) if getattr(prop, "is_array", False) else prop.default
+        poner(op, prop.identifier, valor)
     return op
 
 
-def _fila_ejes(col, data, prop, etiqueta):
-    """Los tres ejes de una propiedad vectorial, cada uno con su letra en color.
+def _aceptar(layout, idname, boton=True, **kwargs):
+    """Botón que confirma: resaltado y con ✓ verde. Blender no deja teñir el fondo
+    de un botón de verde desde Python (solo rojo, con `alert`): el color va en el
+    ícono pintado a mano (ver iconos.py)."""
+    fila = layout.row(align=True)
+    fila.active_default = True
+    kwargs["icon_value"] = iconos.icono('ACEPTAR')
+    return _boton(fila, idname, **kwargs) if boton else fila.operator(idname, **kwargs)
 
-    Va fila por fila y no `col.prop(data, prop)` de una porque el icono se
-    aplica por widget: el vector completo dibuja sus tres campos con las
-    etiquetas que le pone Blender y no hay dónde meter el color.
+
+def _cancelar(layout, idname, **kwargs):
+    """Botón que descarta: rojo (`alert`) y con ✕"""
+    fila = layout.row(align=True)
+    fila.active_default = False
+    fila.alert = True
+    kwargs["icon_value"] = iconos.icono('CANCELAR')
+    return _boton(fila, idname, **kwargs)
+
+
+def poner(op, ident, valor):
+    """Escribe una propiedad de un botón SIN disparar su `update=`.
+
+    Esto corre en cada `draw`. Las propiedades con `update=` —las del Toro de
+    Blender: `mode`, `major_radius`, `minor_radius`— avisan a la ventana al
+    escribirse, el aviso pide otro redibujado y el redibujado vuelve a escribir:
+    un bucle de ~90 actualizaciones del depsgraph por segundo mientras el panel
+    Crear está a la vista. Con ese bucle G y el gizmo no movían ninguna pieza
+    (medido en la sesión de Leo, 3-dic-2026: 0 actualizaciones sin el Toro, 126
+    en 1,5 s con él). Escribir por clave toca la propiedad cruda y no avisa a
+    nadie, el mismo truco que `ring._reconstruir` usa con `aviso_huella`."""
+    try:
+        prop = op.bl_rna.properties[ident]
+        if prop.type == 'ENUM' and not prop.is_enum_flag:
+            valor = prop.enum_items[valor].value  # la clave cruda guarda el número
+        op[ident] = valor
+    except (TypeError, AttributeError, KeyError):
+        # enums de items dinámicos, sets, punteros: por atributo y solo si cambia
+        try:
+            if getattr(op, ident) != valor:
+                setattr(op, ident, valor)
+        except (TypeError, AttributeError):
+            pass  # punteros y colecciones no tienen default asignable
+
+
+def _tabla_ejes(layout, obj, columnas):
+    """Posición, rotación y medidas lado a lado, una fila por eje: cuatro filas
+    en vez de las quince que ocupaban apiladas, para poder tenerlas siempre a la
+    vista. La columna de letras (ancho fijo) lleva el color de cada eje.
+
+    `columnas` = ((título, propiedad, editable), ...)
     """
-    for i, eje in enumerate(EJES):
-        fila = col.row(align=True)
-        fila.label(text=etiqueta if i == 0 else "", icon_value=iconos.icono(eje))
-        fila.prop(data, prop, index=i, text="")
+    split = layout.split(factor=0.09)
+    letras = split.column(align=True)
+    letras.label(text="")
+    for eje in EJES:
+        letras.label(text="", icon_value=iconos.icono(eje))
+    campos = split.row(align=True)
+    for titulo, prop, editable in columnas:
+        col = campos.column(align=True)
+        col.enabled = editable
+        col.label(text=titulo, icon='NONE' if editable else 'LOCKED')
+        for i in range(3):
+            col.prop(obj, prop, index=i, text="")
 
 
 class _SiroSection:
@@ -102,42 +203,72 @@ class _SiroSection:
     bl_region_type = 'UI'
     bl_category = "SiroBuilder"
     bl_icon = 'DOT'
+    bl_glifo = None  # glifo propio de color (ver iconos.py); si falta, va bl_icon
 
     def draw_header(self, context):
-        self.layout.label(icon=self.bl_icon)
+        glifo = iconos.icono(self.bl_glifo) if self.bl_glifo else 0
+        if glifo:
+            self.layout.label(icon_value=glifo)
+        else:
+            self.layout.label(icon=self.bl_icon)
 
 
-# El orden de las secciones sigue el flujo de trabajo: acciones → añadir →
-# transformar → cortar (plano, forma) → rellenar → arreglar malla → espejo y
-# acople → relieve. Blender las ordena por orden de registro (ver __init__.py).
+def _hay_plano_o_malla(context):
+    obj = context.active_object
+    return context.scene.objects.get(cut.CUTTER_NAME) is not None or (obj is not None and obj.type == 'MESH')
 
+
+def _tipo_edicion(obj):
+    """Qué se está editando en vivo: 'ANILLO', 'TEXTO', 'GEMA', 'RELIEVE' o None.
+
+    Es lo que decide si existe la sección \"Pieza en edición\": una pieza ya
+    aplicada a malla no tiene nada que ajustar ahí."""
+    if obj is None:
+        return None
+    r = getattr(obj, "siro_ring", None)
+    if r is not None and r.activo:
+        return 'ANILLO'
+    t = getattr(obj, "siro_texto", None)
+    if t is not None and t.activo:
+        return 'TEXTO'
+    if gema.gema_de(obj) is not None:  # la gema, o su engaste o asiento
+        return 'GEMA'
+    if obj.type == 'MESH' and obj.modifiers.get(depthmap_relief.DISP_MOD) is not None:
+        return 'RELIEVE'
+    return None
+
+
+# 1. VISTA Y AYUDAS ----------------------------------------------------------
 
 class SIRO_PT_main(_SiroSection, bpy.types.Panel):
     """Lo que se usa en cualquier momento, sin importar en qué paso del trabajo estés"""
-    bl_label = "Acciones"
+    bl_label = "Vista y ayudas"
+    bl_options = {'HIDE_HEADER'}
     bl_icon = 'SHADERFX'
+    bl_glifo = 'VISTA'
 
     def draw(self, context):
         layout = self.layout
-        col = layout.column(align=True)
-        col.scale_y = BOTON
-        # setup de una sola vez: no merece un botón permanente en la zona más
-        # valiosa del panel, así que se esconde en cuanto está hecho
+        # setup de una sola vez: se esconde en cuanto está hecho
         if not escena_en_mm(context.scene):
+            col = layout.column()
+            col.scale_y = BOTON
             col.operator("siro.scene_mm", icon='SNAP_INCREMENT')
-        col.operator("siro.toggle_dims", icon='DRIVER_DISTANCE', depress=overlay.handler_active())
-        col.operator("siro.cam_mode", icon='VIEW_PAN', depress=camera_nav.nav_active())
-        col.operator("siro.select_mark", icon='RESTRICT_SELECT_OFF', depress=select_mark.mark_active())
 
+        # Solo iconos: son interruptores de vista, el tooltip dice cuál es cuál
         row = layout.row(align=True)
         row.scale_y = BOTON
-        row.operator("siro.group", icon='GROUP')
-        row.operator("siro.ungroup", icon='LIBRARY_DATA_BROKEN')
+        row.operator("siro.toggle_dims", text="", icon='DRIVER_DISTANCE', depress=overlay.handler_active())
+        row.operator("siro.cam_mode", text="", icon='VIEW_PAN', depress=camera_nav.nav_active())
+        row.operator("siro.select_mark", text="", icon='RESTRICT_SELECT_OFF', depress=select_mark.mark_active())
+        acople = snap_dock.dock_active(context.scene.tool_settings)
+        row.operator("siro.snap_dock", text="", icon='SNAP_ON' if acople else 'SNAP_OFF', depress=acople)
+        row.operator("siro.flechas_locales", text="", icon='ORIENTATION_LOCAL',
+                     depress=flechas_locales(context.scene))
+        row.operator("siro.vista_realista", text="", icon='MATERIAL', depress=vista_realista(context))
 
-        col = layout.column()
-        col.scale_y = BOTON
-        _boton(col, "siro.align_base", icon='TRIA_DOWN_BAR')
 
+# 2. CREAR -------------------------------------------------------------------
 
 # Tamaños en la escala del addon (1 unidad = 1 mm): piezas de ~30 mm, no los
 # 2 mm que trae Blender por defecto. Es una tabla y no código suelto para que
@@ -149,158 +280,504 @@ PRIMITIVAS = (
     ("mesh.primitive_cone_add", "Cono", 'MESH_CONE', {"radius1": 15.0, "depth": 30.0}),
     ("mesh.primitive_torus_add", "Toro", 'MESH_TORUS', {"major_radius": 12.0, "minor_radius": 4.0}),
     ("mesh.primitive_plane_add", "Plano", 'MESH_PLANE', {"size": 30.0}),
+    # cilindro de 3 lados: dos caras triangulares y tres caras rectangulares
+    ("mesh.primitive_cylinder_add", "Prisma", 'PRISMA', {"vertices": 3, "radius": 15.0, "depth": 30.0}),
 )
+
+# Lados de las formas curvas. Blender trae 32: en una pieza de 30 mm cada cara
+# mide ~3 mm y se ve (y se imprime) facetada.
+_LADOS = {
+    "Esfera": lambda n: {"segments": n, "ring_count": max(4, n // 2)},
+    "Cilindro": lambda n: {"vertices": n},
+    "Cono": lambda n: {"vertices": n},
+    "Toro": lambda n: {"major_segments": n, "minor_segments": max(8, n // 3)},
+}
+
+
+class SIRO_OT_primitiva(bpy.types.Operator):
+    """Agrega la forma a escala de joya. Las curvas salen con la resolución de «Lados» y sombreado suave; se ajusta después en el panel de abajo a la izquierda (F9)"""
+    bl_idname = "siro.primitiva"
+    bl_label = "Agregar forma"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    cual: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    lados: bpy.props.IntProperty(name="Lados", description="Resolución de la curva: más lados = más redonda",
+                                 default=0, min=0, soft_min=8, soft_max=512, options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        fila = next((f for f in PRIMITIVAS if f[1] == self.cual), None)
+        if fila is None:
+            return {'CANCELLED'}
+        idname, nombre, _icono, props = fila
+        props = dict(props)
+        if nombre in _LADOS:
+            if self.lados < 3:  # 0 = el valor del panel Crear; queda escrito para F9
+                self.lados = context.scene.siro_lados
+            props.update(_LADOS[nombre](self.lados))
+        grupo, op = idname.split(".")
+        getattr(getattr(bpy.ops, grupo), op)(**props)
+        if nombre in _LADOS:
+            # suave entre lados, filo en los cantos (tapas del cilindro, base del cono)
+            bpy.ops.object.shade_smooth_by_angle(angle=math.radians(40))
+        return {'FINISHED'}
+
+    def draw(self, context):
+        if self.cual in _LADOS:
+            self.layout.prop(self, "lados")
 
 
 class SIRO_PT_add(_SiroSection, bpy.types.Panel):
-    bl_label = "Añadir"
+    bl_label = "Crear"
     bl_icon = 'ADD'
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        grid = self.layout.grid_flow(columns=3, align=True)
-        grid.scale_y = BOTON
-        for idname, texto, icono, props in PRIMITIVAS:
-            op = _boton(grid, idname, text=texto, icon=icono)
-            for prop, valor in props.items():
-                setattr(op, prop, valor)
-
-
-class SIRO_PT_ring(_SiroSection, bpy.types.Panel):
-    """El anillo se genera vivo: mientras no se aplique, cada medida lo reconstruye"""
-    bl_label = "Anillo por talla"
-    bl_icon = 'MESH_TORUS'
-    bl_options = {'DEFAULT_CLOSED'}
+    bl_glifo = 'CREAR'
 
     def draw(self, context):
         layout = self.layout
-        col = layout.column()
-        col.scale_y = BOTON
-        _boton(col, "siro.ring_add", icon='MESH_TORUS')
+        cab, cuerpo = layout.panel("siro_crear_formas", default_closed=True)
+        cab.label(text="Formas", icon='MESH_CUBE')
+        if cuerpo is not None:
+            grid = cuerpo.grid_flow(columns=3, align=True)
+            for _idname, nombre, icono, _props in PRIMITIVAS:
+                # los glifos propios (Prisma) van por icon_value; los de Blender, por nombre
+                kw = {"icon_value": iconos.icono(icono)} if iconos.es_glifo(icono) else {"icon": icono}
+                poner(_boton(grid, "siro.primitiva", text=nombre, **kw), "cual", nombre)
+            cuerpo.prop(context.scene, "siro_lados", text="Lados de las curvas")
+        fila = layout.row(align=True)
+        _boton(fila, "siro.ring_add", text="Anillo", icon='MESH_TORUS')
+        _boton(fila, "siro.texto_add", text="Texto", icon='FONT_DATA')
+        _boton(fila, "siro.gema_add", text="Gema", icon='MESH_ICOSPHERE')
+        fila = layout.row(align=True)
+        fila.label(text="Relieve")
+        _boton(fila, "siro.depthmap_relief", text="Imagen", icon='IMAGE_DATA')
+        _boton(fila, "siro.bake_depthmap", text="Pieza 3D", icon='MOD_SHRINKWRAP')
 
-        obj = context.active_object
-        p = getattr(obj, "siro_ring", None) if obj is not None else None
-        if p is None or not p.activo:
-            _aviso(layout, "Selecciona un anillo vivo para ajustarlo")
-            return
-
-        col = layout.column()
-        col.use_property_split = True
-        col.use_property_decorate = False
-        col.prop(p, "talla")
-        _aviso(col, f"\u2300 interior {ring.DIAMETRO[p.talla]} mm")
-        col.prop(p, "perfil")
-        col.prop(p, "ancho")
-        col.prop(p, "grosor")
-        col.prop(p, "refuerzo")
-        col.prop(p, "afinado")
-
-        col.separator()
-        col.prop(p, "top")
-        if p.top != 'NINGUNO':
-            if p.top == 'CIRCULO':
-                col.prop(p, "top_largo", text="Diámetro")
-            else:
-                col.prop(p, "top_largo")
-                col.prop(p, "top_ancho")
-            col.prop(p, "top_alto")
-            col.prop(p, "marco")
-            col.prop(p, "pared")
-            col.prop(p, "cabeza")
-            # Sin efecto en las redondas (sin esquinas) ni en el corazón (cúspides
-            # de curva, no vértices de polígono): ver la descripción de la perilla.
-            if p.top not in ('OVALO', 'CIRCULO', 'CORAZON'):
-                col.prop(p, "redondeo")
-            col.prop(p, "giro")
-            if p.aviso_huella:
-                _aviso(col, "A este giro el sello se parte: la muesca se rellena", 'ERROR')
-            col.separator()
-            col.prop(p, "masa")
-            col.prop(p, "cintura")
-        col.separator()
-        col.prop(p, "segmentos")
-        # El peso es lo que decide si la pieza se puede cotizar, así que se mira
-        # mientras se mueven las perillas y no después de exportar.
-        # Sin `volumen` (anillo de un .blend anterior a la perilla) la línea no se
-        # esconde: en blanco el panel parece roto, y el número vuelve solo al
-        # primer cambio de medida.
-        _aviso(col, f"{p.volumen:.0f} mm³ · {p.volumen * ring.DENSIDAD_PLATA_950:.2f} g "
-                    f"en plata 950" if p.volumen else
-                    "Peso: mové cualquier medida para calcularlo")
-
-        col = layout.column()
-        col.scale_y = BOTON
-        _boton(col, "siro.ring_apply", icon='CHECKMARK')
+        # un solo aviso para todas las secciones que necesitan pieza
+        if context.active_object is None:
+            _aviso(layout, "Selecciona una pieza para colocarla, cortarla o arreglarla")
 
 
-class SIRO_PT_transform(_SiroSection, bpy.types.Panel):
-    bl_label = "Transformar"
-    bl_icon = 'OBJECT_ORIGIN'
+# 3. PIEZA EN EDICIÓN (contextual) --------------------------------------------
+
+class SIRO_PT_edit(_SiroSection, bpy.types.Panel):
+    """Anillo vivo, texto vivo o relieve sin aplicar: mientras no se aplique, cada
+    medida reconstruye la pieza. Solo existe si la pieza activa es una de esas."""
+    bl_label = "Pieza en edición"
+    bl_icon = 'MODIFIER'
+    bl_glifo = 'EDICION'
+
+    @classmethod
+    def poll(cls, context):
+        return _tipo_edicion(context.active_object) is not None
 
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
-        if obj is None:
-            _sin_pieza(layout, "transformar")
-            return
-        col = layout.column(align=True)
-        _fila_ejes(col, obj, "location", "Posición")
-        col.separator()
-        _fila_ejes(col, obj, "rotation_euler", "Rotación")
-        col.separator()
-        _fila_ejes(col, obj, "dimensions", "Dimensiones")
+        tipo = _tipo_edicion(obj)
 
-
-class SIRO_PT_cut(_SiroSection, bpy.types.Panel):
-    bl_label = "Plano de corte"
-    bl_icon = 'MOD_BOOLEAN'
-
-    def draw(self, context):
-        layout = self.layout
-        plano = context.scene.objects.get(cut.CUTTER_NAME)
-        obj = context.active_object
-        # mismo aviso que el resto de las secciones: sin esto los botones quedan
-        # grises sin decir por qué y el panel parece roto
-        if plano is None and (obj is None or obj.type != 'MESH'):
-            _sin_pieza(layout, "cortar")
-            return
-
-        col = layout.column(align=True)
-        col.scale_y = BOTON
-        _boton(col, "siro.add_cut_plane", icon='MESH_PLANE')
-        col.operator("siro.cut", icon='UV_EDGESEL')
-
-        if plano is not None:
-            _aviso(layout, "Sólido = se conserva · fantasma = se descarta", 'GHOST_ENABLED')
+        if tipo == 'ANILLO':
+            p = obj.siro_ring
+            # el peso, en vivo, está en la sección Peso del final
             col = layout.column()
             col.scale_y = BOTON
-            _boton(col, "siro.cancel_cut", icon='CANCEL')
+            _aceptar(col, "siro.ring_apply")
+        elif tipo == 'TEXTO':
+            p = obj.siro_texto
+            col = layout.column()
+            col.scale_y = BOTON
+            _aceptar(col, "siro.texto_aplicar",
+                     text="Fusionar en la pieza" if p.operacion == 'RELIEVE' else "Grabar en la pieza")
+        elif tipo == 'GEMA':
+            p = gema.gema_de(obj).siro_gema
+            caja = layout.box().column(align=True)
+            fila = caja.row()
+            fila.label(text=f"{gema.quilates(p):.2f} ct", icon='MESH_ICOSPHERE')
+            fila.label(text=f"Piedra {p.largo:.2f} × {p.ancho if p.corte != 'REDONDO' else p.largo:.2f} mm")
+            if p.exterior[0] > 0.0:
+                # lo que se mide con el pie de metro por fuera del metal
+                caja.label(text=f"Con {'garras' if p.engaste == 'GARRAS' else 'bisel'}: "
+                                f"{p.exterior[0]:.2f} × {p.exterior[1]:.2f} mm", icon='DRIVER_DISTANCE')
+            # como Restar: la pieza seleccionada con la gema, o la que toca
+            elegidas = gema.piezas_seleccionadas(context)
+            col = layout.column()
+            col.scale_y = BOTON
+            _aceptar(col, "siro.gema_engastar",
+                     text=f"Engastar en {elegidas[0].name}" if elegidas else "Engastar en la pieza que toca")
+        else:
+            col = layout.column()
+            col.scale_y = BOTON
+            _aceptar(col, "siro.apply_relief")
 
 
-class SIRO_PT_shape_cut(_SiroSection, bpy.types.Panel):
-    """Corte por forma dibujada sobre el viewport, estilo Nomad Sculpt"""
-    bl_label = "Corte por forma"
-    bl_icon = 'GREASEPENCIL'
+class _SiroSub:
+    """Subsección plegable de \"Pieza en edición\", solo para un tipo de pieza"""
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_parent_id = "SIRO_PT_edit"
+    tipo = None
+
+    @classmethod
+    def poll(cls, context):
+        return _tipo_edicion(context.active_object) == cls.tipo
+
+    def _col(self):
+        col = self.layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        return col
+
+
+class SIRO_PT_edit_talla(_SiroSub, bpy.types.Panel):
+    bl_label = "Talla y banda"
+    tipo = 'ANILLO'
+
+    def draw(self, context):
+        p = context.active_object.siro_ring
+        col = self._col()
+        col.prop(p, "talla")
+        if p.talla == 'MEDIDA':
+            col.prop(p, "diametro")
+            col.label(text=f"\u2248 talla {ring.talla_cercana(p.diametro)}", icon='DRIVER_DISTANCE')
+        else:
+            col.label(text=f"\u2300 interior {ring.DIAMETRO[p.talla]} mm", icon='DRIVER_DISTANCE')
+        col.prop(p, "perfil")
+        # La cabeza abombada también lleva la media caña, aunque el perfil sea otro.
+        if p.perfil in ('MEDIA_CANA', 'CONFORT') or (p.top != 'NINGUNO' and p.cabeza == 'ABOMBADA'):
+            col.prop(p, "abombado")
+        if p.perfil == 'CONFORT':
+            col.prop(p, "confort")
+        if p.perfil == 'BISELADO':
+            col.prop(p, "bisel")
+        _par(col, p, "ancho", "grosor")
+        cab, cuerpo = self.layout.panel("siro_talla_mas", default_closed=True)
+        cab.label(text="Más")
+        if cuerpo is not None:
+            c = cuerpo.column()
+            c.use_property_split = True
+            c.use_property_decorate = False
+            c.prop(p, "refuerzo")
+            c.prop(p, "afinado")
+            c.prop(p, "segmentos")
+
+
+class SIRO_PT_edit_cabeza(_SiroSub, bpy.types.Panel):
+    bl_label = "Cabeza"
+    tipo = 'ANILLO'
+
+    def draw(self, context):
+        p = context.active_object.siro_ring
+        col = self._col()
+        col.prop(p, "top")
+        if p.top == 'NINGUNO':
+            return
+        if p.top == 'CIRCULO':
+            col.prop(p, "top_largo", text="Diámetro")
+        else:
+            _par(col, p, "top_largo", "top_ancho", "Largo", "Ancho")
+        col.prop(p, "top_alto")
+        _par(col, p, "marco", "pared")
+        col.prop(p, "cabeza")
+        # el error, fuera del pliegue: se ve aunque «Más» esté cerrado
+        if p.aviso_huella:
+            _aviso(self.layout, "A este giro el sello se parte: la muesca se rellena", 'ERROR')
+        cab, cuerpo = self.layout.panel("siro_cabeza_mas", default_closed=True)
+        cab.label(text="Más")
+        if cuerpo is None:
+            return
+        c = cuerpo.column()
+        c.use_property_split = True
+        c.use_property_decorate = False
+        # Sin efecto en las redondas (sin esquinas) ni en el corazón (cúspides
+        # de curva, no vértices de polígono): ver la descripción de la perilla.
+        if p.top not in ('OVALO', 'CIRCULO', 'CORAZON'):
+            c.prop(p, "redondeo")
+        c.prop(p, "giro")
+        c.prop(p, "masa")
+        c.prop(p, "cintura")
+
+
+def _contorno_texto(col, obj, p):
+    """Contorno con lo que es («Exterior 1/2», «Agujero 2/2») y el botón de releer"""
+    corto = texto._info.get(obj.name, {}).get("corto") or "Contorno"
+    fila = col.row(align=True)
+    fila.prop(p, "contorno", text=corto)
+    fila.operator("siro.texto_releer", text="", icon='FILE_REFRESH')
+
+
+class SIRO_PT_edit_texto(_SiroSub, bpy.types.Panel):
+    bl_label = "Texto"
+    tipo = 'TEXTO'
+
+    def draw(self, context):
+        obj = context.active_object
+        p = obj.siro_texto
+        layout = self.layout
+        layout.prop(p, "texto", text="")
+        col = self._col()
+        col.template_ID(p, "fuente", open="font.open")
+        col.prop(p, "alto")
+        col.prop(p, "donde")
+        d = p.donde
+        if d == 'CIRCULO':
+            col.prop(p, "radio")
+        elif d == 'OVALO':
+            _par(col, p, "ovalo_largo", "ovalo_ancho")
+        elif d == 'CURVA':
+            col.prop(p, "curva")
+        if d in ('CIRCULO', 'OVALO', 'CURVA'):
+            col.row(align=True).prop(p, "lado", expand=True)
+        if d in ('CIRCULO', 'OVALO'):
+            col.prop(p, "posicion")
+        if d in ('RECTA', 'CIRCULO', 'OVALO', 'CURVA'):
+            col.prop(p, "anillo")
+        elif d == 'BORDE':
+            col.prop(p, "anillo")
+            col.prop(p, "borde")
+            _contorno_texto(col, obj, p)
+            _par(col, p, "margen", "posicion")
+            col.prop(p, "girar")
+        elif d == 'CANTO':
+            col.prop(p, "anillo")
+            _contorno_texto(col, obj, p)
+            _par(col, p, "desplazamiento", "posicion", "Altura")
+            col.prop(p, "girar")
+        else:  # banda por fuera o por dentro
+            col.prop(p, "anillo")
+            if p.anillo is None:
+                col.prop(p, "radio")
+            col.prop(p, "angulo")
+            col.prop(p, "desplazamiento")
+        for a in texto._info.get(obj.name, {}).get("avisos", ()):
+            _aviso(layout, a, 'ERROR')
+        col = self._col()
+        col.row(align=True).prop(p, "operacion", expand=True)
+        col.prop(p, "profundidad")
+        cab, cuerpo = layout.panel("siro_texto_mas", default_closed=True)
+        cab.label(text="Más opciones")
+        if cuerpo is None:
+            return
+        c = cuerpo.column()
+        c.use_property_split = True
+        c.use_property_decorate = False
+        if d in ('CIRCULO', 'OVALO', 'CURVA', 'BORDE', 'CANTO'):
+            c.prop(p, "repartir")
+            if p.repartir:
+                c.prop(p, "abarca")
+        if not p.repartir or d in ('RECTA', 'FUERA', 'DENTRO'):
+            c.prop(p, "espaciado")
+        c.prop(p, "fundido")
+        if d == 'BORDE':
+            c.prop(p, "cara")
+        c.prop(p, "detalle")
+
+
+class SIRO_PT_edit_gema(_SiroSub, bpy.types.Panel):
+    """Qué piedra es: forma, facetado y material"""
+    bl_label = "Piedra"
+    tipo = 'GEMA'
+
+    def draw(self, context):
+        p = gema.gema_de(context.active_object).siro_gema
+        col = self._col()
+        # la lista queda en su lugar (apagada con la forma propia): nada salta al marcar
+        fila = col.row()
+        fila.active = not p.forma_propia
+        fila.prop(p, "corte_lista")
+        col.prop(p, "forma_propia")
+        if p.forma_propia:
+            col.row(align=True).operator("siro.gema_svg", text=p.svg_nombre or "Cargar forma…", icon='FILEBROWSER')
+            col.prop(p, "facetado")
+            if not p.svg_nombre:
+                _aviso(self.layout, "Carga un SVG o una imagen: mientras tanto es un óvalo", 'INFO')
+        col.prop(p, "piedra")
+        if p.corte == 'REDONDO':
+            col.prop(p, "largo", text="Diámetro")
+            return
+        col.prop(p, "largo")
+        fila = col.row(align=True)
+        fila.prop(p, "ancho")
+        # el candado al lado del ancho: con él cerrado la piedra crece pareja
+        fila.prop(p, "proporcion_fija", text="", icon='LOCKED' if p.proporcion_fija else 'UNLOCKED')
+
+
+class SIRO_PT_edit_engaste(_SiroSub, bpy.types.Panel):
+    bl_label = "Engaste"
+    tipo = 'GEMA'
+
+    def draw(self, context):
+        p = gema.gema_de(context.active_object).siro_gema
+        fila = self.layout.row(align=True)
+        fila.prop(p, "engaste", expand=True)
+        col = self._col()
+        if p.engaste == 'GARRAS':
+            _par(col, p, "n_garras", "grosor")
+            col.prop(p, "giro_garras")
+        elif p.engaste == 'BISEL':
+            col.prop(p, "pared")
+        if p.engaste != 'NINGUNO':
+            _par(col, p, "sobre", "bajo", "Sobre", "Bajo")
+
+
+class SIRO_PT_edit_garras(bpy.types.Panel):
+    """Una perilla de giro por garra: la corre por el borde de la piedra"""
+    bl_label = "Garras una por una"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_parent_id = "SIRO_PT_edit_engaste"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        g = gema.gema_de(context.active_object)
+        return g is not None and g.siro_gema.engaste == 'GARRAS'
+
+    def draw(self, context):
+        p = gema.gema_de(context.active_object).siro_gema
+        col = self.layout.column(align=True)
+        for i, it in enumerate(p.garras_giro, 1):
+            col.prop(it, "giro", text=f"Garra {i}")
+
+
+class SIRO_PT_edit_asiento(_SiroSub, bpy.types.Panel):
+    """El hueco de la piedra en la pieza: se resta al engastar"""
+    bl_label = "Asiento en la pieza"
+    bl_options = {'DEFAULT_CLOSED'}
+    tipo = 'GEMA'
+
+    def draw_header(self, context):
+        self.layout.prop(gema.gema_de(context.active_object).siro_gema, "asiento", text="")
+
+    def draw(self, context):
+        p = gema.gema_de(context.active_object).siro_gema
+        self._col().prop(p, "pieza")
+        col = self._col()
+        col.active = p.asiento
+        _par(col, p, "sobre_asiento", "holgura", "Despeje", "Holgura")
+        col.prop(p, "agujero")
+        col.prop(p, "profundidad")
+
+
+class SIRO_PT_edit_mapa(_SiroSub, bpy.types.Panel):
+    bl_label = "Mapa de alturas"
+    bl_options = {'DEFAULT_CLOSED'}
+    tipo = 'RELIEVE'
+
+    def draw(self, context):
+        scene = context.scene
+        col = self._col()
+        col.prop(scene, "siro_dm_domo")
+        col.prop(scene, "siro_dm_contraste")
+        col.prop(scene, "siro_dm_tolerancia")
+        col.prop(scene, "siro_dm_invertir")
+        _boton(self.layout, "siro.prep_depthmap", icon='IMAGE_ZDEPTH')
+
+
+class SIRO_PT_edit_relieve(_SiroSub, bpy.types.Panel):
+    bl_label = "Profundidad"
+    tipo = 'RELIEVE'
+
+    def draw(self, context):
+        disp = context.active_object.modifiers.get(depthmap_relief.DISP_MOD)
+        if disp is None:
+            return
+        col = self._col()
+        if disp.texture is not None:
+            col.prop(disp.texture, "filter_size", text="Suavizado")
+        col.prop(disp, "strength", text="Profundidad (mm)")
+
+
+# 4. COLOCAR -----------------------------------------------------------------
+
+class SIRO_PT_place(_SiroSection, bpy.types.Panel):
+    bl_label = "Colocar"
+    bl_icon = 'OBJECT_ORIGIN'
+    bl_glifo = 'COLOCAR'
+
+    @classmethod
+    def poll(cls, context):
+        return context.active_object is not None
+
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        viva = vivo.es_vivo(obj)
+
+        # En una pieza viva la escala se resetea en la siguiente reconstrucción:
+        # editarla acá no hace nada, así que su columna se muestra pero apagada.
+        _tabla_ejes(layout, obj, (("Posición", "location", True),
+                                  ("Rotación", "rotation_euler", True),
+                                  ("Medida", "dimensions", not viva)))
+        fila = layout.row(align=True)
+        _boton(fila, "siro.align_base", text="A la base", icon='TRIA_DOWN_BAR')
+        fila.separator()
+        # espejo: mismas letras de color que la tabla, un solo idioma para los ejes
+        fila.label(text="", icon='MOD_MIRROR')
+        for eje in EJES:
+            _boton(fila, "siro.mirror", text=eje, icon_value=iconos.icono(eje)).axis = eje
+        if not viva and any(obj.lock_scale):
+            _boton(layout, "siro.unlock_scale", text="Desbloquear escala", icon='UNLOCKED')
+
+
+# 5. CORTAR Y RELLENAR -------------------------------------------------------
+
+class SIRO_PT_cut(_SiroSection, bpy.types.Panel):
+    """Plano de corte, corte por forma y relleno hacia abajo: un selector y un
+    solo flujo visible. Plano y relleno comparten el mismo plano en la escena, así
+    que mientras haya uno puesto el selector se apaga y manda el modo del plano."""
+    bl_label = "Cortar y rellenar"
+    bl_icon = 'MOD_BOOLEAN'
+    bl_glifo = 'CORTAR'
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return _hay_plano_o_malla(context)
 
     def draw(self, context):
         layout = self.layout
         scene = context.scene
-
+        plano = scene.objects.get(cut.CUTTER_NAME)
         obj = context.active_object
-        if obj is None or obj.type != 'MESH':
-            _sin_pieza(layout, "cortar")
-            return
 
+        if plano is not None:
+            # el relleno bloquea la rotación del plano (ver extrude_plane)
+            modo = 'RELLENAR' if any(plano.lock_rotation) else 'PLANO'
+        else:
+            modo = scene.siro_cut_modo
+
+        row = layout.row(align=True)
+        row.enabled = plano is None
+        row.prop(scene, "siro_cut_modo", expand=True)
+
+        if modo == 'PLANO':
+            self._plano(layout, plano)
+        elif modo == 'FORMA':
+            self._forma(layout, scene)
+        else:
+            self._rellenar(context, layout, scene, plano, obj)
+
+    def _plano(self, layout, plano):
+        col = layout.column(align=True)
+        col.scale_y = BOTON
+        _boton(col, "siro.add_cut_plane", icon='MESH_PLANE')
+        if plano is None:
+            _aviso(layout, "Pon el plano, muévelo con G/R y aparece Cortar", 'INFO')
+            return
+        _aviso(layout, "Sólido = se conserva · fantasma = se descarta", 'GHOST_ENABLED')
+        fila = layout.row(align=True)
+        fila.scale_y = BOTON
+        # `boton=False`: Cortar recuerda qué lado conservar de la vez anterior
+        _aceptar(fila, "siro.cut", boton=False, text="Cortar")
+        _cancelar(fila, "siro.cancel_cut", text="Cancelar")
+
+    def _forma(self, layout, scene):
         # Recortar/Partir es el MODO, y cada forma es la acción que arranca el
         # trazo: elegís la forma y ya estás dibujando, como en Nomad y 3D
         # Builder. Cuando la forma era un simple selector parecía un botón de
         # acción, se clickeaba, y no pasaba nada.
         row = layout.row(align=True)
-        row.scale_y = BOTON
         row.prop(scene, "siro_action", expand=True)
 
         grid = layout.grid_flow(columns=2, align=True)
-        grid.scale_y = BOTON
         for ident, nombre, _desc, icono in shape_cut.SHAPES:
             op = grid.operator("siro.shape_cut", text=nombre, icon=icono)
             op.shape = ident
@@ -314,23 +791,7 @@ class SIRO_PT_shape_cut(_SiroSection, bpy.types.Panel):
 
         _aviso(layout, "Dibuja sobre el viewport · Esc cancela", 'MOUSE_MOVE')
 
-
-class SIRO_PT_extrude(_SiroSection, bpy.types.Panel):
-    """Extrudir hacia abajo, como 3D Builder: lo que se ve de la pieza desde
-    arriba baja recto hasta el fondo y se une a ella, sin cortarla"""
-    bl_label = "Extrudir hacia abajo"
-    bl_icon = 'TRIA_DOWN_BAR'
-
-    def draw(self, context):
-        layout = self.layout
-        scene = context.scene
-        plano = context.scene.objects.get(cut.CUTTER_NAME)
-        obj = context.active_object
-
-        if plano is None and (obj is None or obj.type != 'MESH'):
-            _sin_pieza(layout, "extrudir")
-            return
-
+    def _rellenar(self, context, layout, scene, plano, obj):
         col = layout.column()
         col.scale_y = BOTON
         _boton(col, "siro.extrude_plane", icon='MESH_PLANE')
@@ -345,105 +806,102 @@ class SIRO_PT_extrude(_SiroSection, bpy.types.Panel):
         col.prop(scene, "siro_resolucion")
 
         # el paso depende del tamaño de la pieza, así que el número abstracto de
-        # la grilla no le dice nada a nadie. Va como texto y no en caja: tres
-        # cajas apiladas se comen un panel angosto.
-        pieza = context.scene.objects.get(plano.get("siro_target", "")) or obj
+        # la grilla no le dice nada a nadie. Va como texto y no en caja.
+        pieza = scene.objects.get(plano.get("siro_target", "")) or obj
         if pieza is not None and pieza.type == 'MESH':
             paso = extrude_down.paso_silueta(pieza, int(scene.siro_resolucion))
             col.label(text=f"Escalón del borde: {paso:.3f} mm")
 
         _aviso(layout, "El fantasma marca lo que se rellena hacia abajo", 'GHOST_ENABLED')
 
-        col = layout.column(align=True)
-        col.scale_y = BOTON
-        _boton(col, "siro.extrude_down", icon='TRIA_DOWN_BAR').resolucion = scene.siro_resolucion
-        _boton(col, "siro.cancel_cut", text="Cancelar", icon='CANCEL')
+        fila = layout.row(align=True)
+        fila.scale_y = BOTON
+        _aceptar(fila, "siro.extrude_down", text="Rellenar").resolucion = scene.siro_resolucion
+        _cancelar(fila, "siro.cancel_cut", text="Cancelar")
 
+
+# 6. MALLA -------------------------------------------------------------------
 
 class SIRO_PT_mesh(_SiroSection, bpy.types.Panel):
     bl_label = "Malla"
     bl_icon = 'MESH_DATA'
+    bl_glifo = 'MALLA'
     bl_options = {'DEFAULT_CLOSED'}
 
-    def draw(self, context):
-        layout = self.layout
+    @classmethod
+    def poll(cls, context):
         obj = context.active_object
-        if obj is None or obj.type != 'MESH':
-            _sin_pieza(layout, "arreglar")
-            return
-        row = layout.row(align=True)
-        row.scale_y = BOTON
-        _boton(row, "siro.boolean", text="Fusionar", icon='SELECT_EXTEND').operation = 'UNION'
-        _boton(row, "siro.boolean", text="Restar", icon='SELECT_SUBTRACT').operation = 'DIFFERENCE'
-        col = layout.column(align=True)
-        col.scale_y = BOTON
-        _boton(col, "siro.repair", icon='MODIFIER_ON')
-        _boton(col, "siro.simplify", icon='MOD_DECIM')
-        _boton(col, "siro.weight", icon='FILE_VOLUME')
-        _aviso(layout, "La pieza activa recibe el resultado", 'RESTRICT_SELECT_OFF')
-
-
-class SIRO_PT_place(_SiroSection, bpy.types.Panel):
-    bl_label = "Espejo y Acople"
-    bl_icon = 'MOD_MIRROR'
-    bl_options = {'DEFAULT_CLOSED'}
+        return obj is not None and obj.type == 'MESH'
 
     def draw(self, context):
         layout = self.layout
-        row = layout.row(align=True)
-        row.scale_y = BOTON
-        # mismas letras de color que en Transformar: un solo idioma para los ejes
-        for eje in EJES:
-            _boton(row, "siro.mirror", text=eje, icon_value=iconos.icono(eje)).axis = eje
-        from ..operators import snap_dock
-        active = snap_dock.dock_active(context.scene.tool_settings)
-        col = layout.column()
-        col.scale_y = BOTON
-        col.operator("siro.snap_dock", icon='SNAP_ON' if active else 'SNAP_OFF', depress=active)
+        fila = layout.row(align=True)
+        _boton(fila, "siro.boolean", text="Fusionar", icon='SELECT_EXTEND').operation = 'UNION'
+        _boton(fila, "siro.boolean", text="Restar", icon='SELECT_SUBTRACT').operation = 'DIFFERENCE'
+        fila = layout.row(align=True)
+        fila.operator("siro.group", icon='GROUP')
+        fila.operator("siro.ungroup", icon='LIBRARY_DATA_BROKEN')
+        fila = layout.row(align=True)
+        _boton(fila, "siro.repair", icon='MODIFIER_ON')
+        _boton(fila, "siro.ahusar", text="Ahusar", icon='MESH_CONE')
 
-
-class SIRO_PT_relief(_SiroSection, bpy.types.Panel):
-    bl_label = "Relieve desde imagen"
-    bl_icon = 'MOD_DISPLACE'
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        layout = self.layout
-        scene = context.scene
-        col = layout.column(align=True)
-        col.scale_y = BOTON
-        _boton(col, "siro.depthmap_relief", icon='IMPORT')
-        _boton(col, "siro.bake_depthmap", icon='MOD_SHRINKWRAP')
         obj = context.active_object
-        if obj is None or obj.type != 'MESH':
-            _sin_pieza(layout, "aplicar el relieve")
-            return
-        disp = obj.modifiers.get(depthmap_relief.DISP_MOD)
-        if disp is None:
-            return
+        fila = layout.row()
+        fila.prop(obj, "siro_detalle", text="Detalle ×", slider=True)
+        if simplify.detalle_pendiente(obj):
+            # solo lectura: las caras de la malla y de la que se ve (evaluada)
+            ev = obj.evaluated_get(context.evaluated_depsgraph_get())
+            _aviso(layout, f"Caras: {len(obj.data.polygons):,} → {len(ev.data.polygons):,}".replace(",", "."),
+                   'MOD_DECIM')
+            fila = layout.row(align=True)
+            fila.scale_y = BOTON
+            _aceptar(fila, "siro.detalle_aplicar", text="Aplicar")
+            _cancelar(fila, "siro.detalle_cancelar", text="Cancelar")
 
-        # Preparar va antes que Suavizado/Profundidad: primero se fabrica el
-        # mapa de alturas, después se regula cuánto y con qué suavidad desplaza.
-        col = layout.column()
-        col.use_property_split = True
-        col.use_property_decorate = False
-        col.prop(scene, "siro_dm_domo")
-        col.prop(scene, "siro_dm_contraste")
-        col.prop(scene, "siro_dm_tolerancia")
-        col.prop(scene, "siro_dm_invertir")
-        col = layout.column()
-        col.scale_y = BOTON
-        _boton(col, "siro.prep_depthmap", icon='IMAGE_ZDEPTH')
 
-        col = layout.column()
-        col.use_property_split = True
-        col.use_property_decorate = False
-        if disp.texture is not None:
-            col.prop(disp.texture, "filter_size", text="Suavizado")
-        col.prop(disp, "strength", text="Profundidad (mm)")
-        col = layout.column()
-        col.scale_y = BOTON
-        _boton(col, "siro.apply_relief", icon='CHECKMARK')
+# 7. PESO (siempre a la vista) -----------------------------------------------
+
+class SIRO_PT_peso(_SiroSection, bpy.types.Panel):
+    """Peso en vivo de lo seleccionado. Solo LEE el caché de weight.py: un draw que
+    calcula o escribe datos dispara otra actualización (ver `poner`)."""
+    bl_label = "Peso"
+    bl_icon = 'FILE_VOLUME'
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header_preset(self, context):
+        """La lectura, siempre a la vista aunque el panel esté plegado. Solo LEE el caché"""
+        piezas, vol, abiertas, pendientes = weight.lectura(context)
+        if not piezas:
+            return
+        if abiertas:
+            self.layout.label(text="malla abierta", icon='ERROR')
+        elif pendientes:
+            self.layout.label(text="midiendo…", icon='TIME')
+        else:
+            _nombre, densidad = weight.metal(context.scene)
+            extra = f" · {len(piezas)} piezas" if len(piezas) > 1 else ""
+            self.layout.label(text=f"{vol * densidad:.2f} g{extra}")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(context.scene, "siro_metal", text="")
+        piezas, vol, abiertas, pendientes = weight.lectura(context)
+        if not piezas:
+            _aviso(layout, "Selecciona una pieza para pesarla")
+            return
+        if abiertas:
+            _aviso(layout, f"{abiertas[0]}: malla abierta, el volumen no sirve → Reparar", 'ERROR')
+            return
+        if pendientes:
+            _aviso(layout, "Midiendo…", 'TIME')
+            return
+        nombre, densidad = weight.metal(context.scene)
+        fila = layout.box().row()
+        fila.scale_y = 1.3
+        fila.label(text=f"{vol * densidad:.2f} g", icon='FILE_VOLUME')
+        fila.label(text=f"{vol:,.0f} mm³".replace(",", "."))
+        if len(piezas) > 1:
+            _aviso(layout, f"{len(piezas)} piezas, sumadas por separado: si se tocan, Fusionar da el real")
 
 
 def _register_props():
@@ -451,6 +909,29 @@ def _register_props():
     # Los parámetros del anillo viven en el OBJETO, no en la escena: cada anillo
     # lleva los suyos y se pueden tener varios vivos a la vez.
     bpy.types.Object.siro_ring = bpy.props.PointerProperty(type=ring.SIRO_PG_ring)
+    bpy.types.Object.siro_texto = bpy.props.PointerProperty(type=texto.SIRO_PG_texto)
+    bpy.types.Object.siro_gema = bpy.props.PointerProperty(type=gema.SIRO_PG_gema)
+    bpy.types.Scene.siro_lados = bpy.props.IntProperty(
+        name="Lados", description="Resolución con que nacen esfera, cilindro, cono y toro (Blender trae 32)",
+        default=128, min=8, soft_max=512)
+    bpy.types.Object.siro_detalle = bpy.props.FloatProperty(
+        name="Detalle", description="×0,5 deja la mitad de las caras, ×4 las cuadruplica. Se ve en vivo; "
+                                    "la malla cambia recién al Aplicar",
+        default=1.0, min=0.02, max=16.0, soft_min=0.05, soft_max=8.0, step=10,
+        update=simplify._al_cambiar_detalle)
+    Scene.siro_metal = bpy.props.EnumProperty(
+        name="Metal", description="Aleación con la que se calcula el peso",
+        items=weight.METALES_ITEMS, default='PLATA_950',
+    )
+    Scene.siro_cut_modo = bpy.props.EnumProperty(
+        name="Modo",
+        items=(
+            ('PLANO', "Plano", "Corta con un plano"),
+            ('FORMA', "Forma", "Corta con una forma dibujada sobre el viewport"),
+            ('RELLENAR', "Rellenar", "Rellena hacia abajo hasta el fondo, como Extrudir hacia abajo de 3D Builder"),
+        ),
+        default='PLANO',
+    )
     Scene.siro_action = bpy.props.EnumProperty(
         name="Acción",
         items=(
@@ -503,9 +984,10 @@ def _register_props():
 
 
 def _unregister_props():
-    for prop in ("siro_action", "siro_base_z", "siro_resolucion", "siro_keep",
+    for prop in ("siro_metal", "siro_lados", "siro_cut_modo", "siro_action", "siro_base_z", "siro_resolucion", "siro_keep",
                  "siro_dm_domo", "siro_dm_contraste", "siro_dm_tolerancia", "siro_dm_invertir"):
         if hasattr(bpy.types.Scene, prop):
             delattr(bpy.types.Scene, prop)
-    if hasattr(bpy.types.Object, "siro_ring"):
-        delattr(bpy.types.Object, "siro_ring")
+    for prop in ("siro_ring", "siro_texto", "siro_gema", "siro_detalle"):
+        if hasattr(bpy.types.Object, prop):
+            delattr(bpy.types.Object, prop)

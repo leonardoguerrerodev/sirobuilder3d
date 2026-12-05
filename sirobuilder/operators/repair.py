@@ -1,7 +1,10 @@
 import bmesh
 import bpy
+import numpy as np
+from mathutils.bvhtree import BVHTree
 
-from .boolean_ops import _make_single_user
+from . import vivo
+from .boolean_ops import _hornear_escala, _make_single_user
 
 
 def _nonmanifold_edges(obj):
@@ -47,12 +50,338 @@ def _mesh_stats(obj):
     return agujeros, no_manifold
 
 
+def _cruces(obj):
+    """Pares de triángulos que se atraviesan sin compartir vértice: la malla se
+    mete dentro de sí misma (dos piezas juntadas con Ctrl+J, un texto encimado).
+    Por arista se ve cerrada, pero el slicer y el volumen la cuentan dos veces.
+    El filtro de vecinos va en numpy: el árbol devuelve ~12 pares por triángulo
+    (los que se tocan por una arista también cuentan como solapados)."""
+    me = obj.data
+    me.calc_loop_triangles()
+    n_v, n_t = len(me.vertices), len(me.loop_triangles)
+    if not n_t:
+        return 0
+    co = np.empty(n_v * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    tri = np.empty(n_t * 3, np.int32)
+    me.loop_triangles.foreach_get("vertices", tri)
+    tri = tri.reshape(-1, 3)
+    arbol = BVHTree.FromPolygons(co.reshape(-1, 3).tolist(), tri.tolist(), all_triangles=True)
+    pares = np.array(arbol.overlap(arbol), np.int64).reshape(-1, 2)
+    pares = pares[pares[:, 0] < pares[:, 1]]
+    if not len(pares):
+        return 0
+    A, B = tri[pares[:, 0]], tri[pares[:, 1]]
+    comparten = (A[:, :, None] == B[:, None, :]).any(axis=(1, 2))
+    return int((~comparten).sum())
+
+
+def _aplicar(context, obj, mod):
+    context.view_layer.objects.active = obj
+    try:
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+        return True
+    except RuntimeError:
+        obj.modifiers.remove(mod)
+        return False
+
+
+def _resolver_cruces(context, obj):
+    """Boolean exacto de la malla consigo misma: une lo encimado en un solo
+    cascarón. No tapa agujeros (medido: los empeora), por eso va después."""
+    mod = obj.modifiers.new("SiroRepara", 'BOOLEAN')
+    mod.operation = 'UNION'
+    mod.solver = 'EXACT'
+    mod.operand_type = 'COLLECTION'
+    mod.use_self = True
+    mod.use_hole_tolerant = True
+    return _aplicar(context, obj, mod)
+
+
+def _por_voxeles(context, obj, voxel):
+    """Rehace la superficie desde un volumen: siempre sale cerrada y sin cruces,
+    a cambio de redondear lo más fino que el vóxel"""
+    mod = obj.modifiers.new("SiroRepara", 'REMESH')
+    mod.mode = 'VOXEL'
+    mod.voxel_size = voxel
+    mod.adaptivity = 0.0
+    mod.use_remove_disconnected = False
+    return _aplicar(context, obj, mod)
+
+
+def _estado(obj):
+    """(abiertas, no_contiguas, volumen firmado, hay_ngons). No contigua = arista
+    con dos caras que la recorren en el mismo sentido: una cara al revés de su
+    vecina. Por aristas la malla se ve cerrada, pero el volumen sale mal."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    abiertas = sum(1 for e in bm.edges if not e.is_manifold)
+    no_contiguas = sum(1 for e in bm.edges if e.is_manifold and not e.is_contiguous)
+    vol = bm.calc_volume(signed=True)
+    ngons = any(len(f.verts) > 4 for f in bm.faces)
+    bm.free()
+    return abiertas, no_contiguas, vol, ngons
+
+
+def _con_bmesh(obj, hacer):
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    hacer(bm)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+
+
+def _triangular_ngons(bm):
+    """Un ngon cóncavo o alabeado se triangula mal al exportar: sus triángulos se
+    cruzan sin que la malla haya cambiado. Medido en los relieves de Leo
+    (5-dic-2026): de 203 cruces a 23, de 10 a 0, de 144 a 7, sin mover un vértice.
+
+    Dos ngons que comparten dos vértices no vecinos pueden elegir la misma
+    diagonal: esa arista queda con cuatro caras y la malla se abre (34 aristas en
+    Relieve.001). Por eso se prueba primero en una copia y esos ngons se dejan
+    como están."""
+    bm.faces.index_update()
+    ngons = [f.index for f in bm.faces if len(f.verts) > 4]
+    if not ngons:
+        return
+
+    def clave(e):
+        return frozenset((e.verts[0].index, e.verts[1].index))
+    prueba = bm.copy()
+    prueba.verts.index_update()
+    prueba.faces.ensure_lookup_table()
+    capa = prueba.faces.layers.int.new("siro_orig")
+    for f in prueba.faces:
+        f[capa] = f.index
+    sanas_antes = {clave(e) for e in prueba.edges if e.is_manifold}
+    todas_antes = {clave(e) for e in prueba.edges}
+    metodo = dict(quad_method='BEAUTY', ngon_method='BEAUTY')
+    bmesh.ops.triangulate(prueba, faces=[prueba.faces[i] for i in ngons], **metodo)
+    malos = {f[capa] for e in prueba.edges if not e.is_manifold
+             and (clave(e) in sanas_antes or clave(e) not in todas_antes) for f in e.link_faces}
+    prueba.free()
+    bm.faces.ensure_lookup_table()
+    bmesh.ops.triangulate(bm, faces=[bm.faces[i] for i in ngons if i not in malos], **metodo)
+
+
+def _orientar(bm):
+    # cada isla con sus caras hacia afuera (una pieza al revés, o caras sueltas invertidas)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+
+
+def _islas(bm):
+    """Vértices de cada parte conectada"""
+    pendientes, islas = set(bm.verts), []
+    while pendientes:
+        frente = [pendientes.pop()]
+        isla = list(frente)
+        while frente:
+            v = frente.pop()
+            for e in v.link_edges:
+                w = e.other_vert(v)
+                if w in pendientes:
+                    pendientes.remove(w)
+                    frente.append(w)
+                    isla.append(w)
+        islas.append(isla)
+    return islas
+
+
+def _separar_pellizcos(bm):
+    """Dos piezas que se tocan por una arista o un vértice: se separan ahí y cada
+    una vuelve a soldar sus propias costuras. Antes se borraban los vértices del
+    pellizco y se tapaba el hueco: con dos cubos que comparten una arista se perdía
+    un cubo entero (de 128 a 64 mm³, banco del 5-dic-2026)."""
+    malos = [v for v in bm.verts if not v.is_manifold and not v.is_boundary and v.link_faces]
+    if not malos:
+        return
+    bmesh.ops.split_edges(bm, edges=list({e for v in malos for e in v.link_edges}), use_verts=True)
+    for isla in _islas(bm):
+        bmesh.ops.remove_doubles(bm, verts=isla, dist=1e-6)
+
+
+def _hay_pellizcos(obj):
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    hay = any(not v.is_manifold and not v.is_boundary and v.link_faces for v in bm.verts)
+    bm.free()
+    return hay
+
+
+def _coser(bm, dist):
+    """Grietas: bordes que casi coinciden (STL mal soldado). Solo vértices de borde"""
+    borde = [v for v in bm.verts if v.is_boundary]
+    if borde:
+        bmesh.ops.remove_doubles(bm, verts=borde, dist=dist)
+
+
+def _pasada(merge_distance):
+    for op in (
+        lambda: bpy.ops.mesh.delete_loose(),
+        lambda: bpy.ops.mesh.dissolve_degenerate(),
+        lambda: bpy.ops.mesh.remove_doubles(threshold=merge_distance),
+    ):
+        bpy.ops.mesh.select_all(action='SELECT')
+        op()
+    # caras interiores: residuo típico de booleans, dejan la pieza
+    # no-manifold aunque por fuera se vea cerrada
+    bpy.ops.mesh.select_all(action='DESELECT')
+    bpy.ops.mesh.select_interior_faces()
+    bpy.ops.mesh.delete(type='FACE')
+    # Pellizcos que _separar_pellizcos no resolvió (aristas con más de dos caras
+    # que no separan dos piezas): se borran los VÉRTICES ofensores y fill_holes
+    # cierra el hueco chico. select_non_manifold necesita modo vértice y devuelve
+    # vértices sueltos, por eso se borra por vértice (cráneo de Leo: 7 caras de
+    # 174 138). `use_boundary=False`: el borde de un agujero lo tapa fill_holes.
+    bpy.ops.mesh.select_mode(type='VERT')
+    bpy.ops.mesh.select_all(action='DESELECT')
+    bpy.ops.mesh.select_non_manifold(
+        extend=False, use_wire=True, use_boundary=False,
+        use_multi_face=True, use_non_contiguous=True, use_verts=True,
+    )
+    bpy.ops.mesh.delete(type='VERT')
+    for op in (
+        lambda: bpy.ops.mesh.fill_holes(sides=0),
+        lambda: bpy.ops.mesh.normals_make_consistent(inside=False),
+    ):
+        bpy.ops.mesh.select_all(action='SELECT')
+        op()
+
+
+def _tapar(context, obj, coser, merge_distance):
+    """Coser grietas, la pasada de limpieza (una o dos veces) y triangular lo tapado"""
+    _con_bmesh(obj, lambda bm: _coser(bm, coser))
+    modo_seleccion = tuple(context.scene.tool_settings.mesh_select_mode)
+    context.view_layer.objects.active = obj
+    for _ in range(2):
+        bpy.ops.object.mode_set(mode='EDIT')
+        _pasada(merge_distance)
+        bpy.ops.object.mode_set(mode='OBJECT')
+        # tapar puede destapar caras interiores que la primera pasada no veía
+        if not _nonmanifold_edges(obj):
+            break
+    context.scene.tool_settings.mesh_select_mode = modo_seleccion
+    # fill_holes deja ngons del tamaño del agujero: en triángulos se exportan bien
+    _con_bmesh(obj, _triangular_ngons)
+
+
+def _por_voxeles_fiel(context, obj, voxel):
+    """Vóxeles y después cada vértice de vuelta a la superficie que había
+    (Shrinkwrap al punto más cercano): cierra como el vóxel y conserva la forma.
+    Si la reproyección cruza la malla (paredes muy finas), queda el vóxel solo.
+    Devuelve (rehecha, reproyectada)."""
+    guia = bpy.data.objects.new("SiroGuia", obj.data.copy())
+    guia.matrix_world = obj.matrix_world
+    context.scene.collection.objects.link(guia)
+    try:
+        if not _por_voxeles(context, obj, voxel):
+            return False, False
+        bloque = obj.data.copy()
+        mod = obj.modifiers.new("SiroFiel", 'SHRINKWRAP')
+        mod.wrap_method = 'NEAREST_SURFACEPOINT'
+        mod.target = guia
+        fiel = _aplicar(context, obj, mod)
+        if fiel and (_nonmanifold_edges(obj) or _cruces(obj)):
+            peor = obj.data
+            obj.data = bloque
+            bpy.data.meshes.remove(peor)
+            return True, False
+        bpy.data.meshes.remove(bloque)
+        return True, fiel
+    finally:
+        datos = guia.data
+        bpy.data.objects.remove(guia, do_unlink=True)
+        bpy.data.meshes.remove(datos)
+
+
+def _reparar(context, obj, coser=0.01, merge_distance=0.0001, completa=True, voxeles=True, voxel=0.0):
+    """Las etapas. Cada una trabaja sobre una copia de la malla y solo se queda
+    si mejora lo que vino a arreglar sin empeorar lo demás (la copia es gratis:
+    copy-on-write). `completa=False` es la red de seguridad tras cortar o
+    fusionar: solo orienta, separa pellizcos y tapa, sin medir cruces (caros en
+    mallas de 800 mil caras). Devuelve la lista de etapas que se quedaron."""
+    hechas = []
+
+    def medida():
+        ab, nc, vol, ng = _estado(obj)
+        return ab, nc, vol, ng, (_cruces(obj) if completa else 0)
+
+    def etapa(nombre, hacer, mejor):
+        respaldo = obj.data.copy()
+        antes = medida()
+        hacer()
+        despues = medida()
+        if not len(obj.data.polygons) or not mejor(antes, despues):
+            peor = obj.data
+            obj.data = respaldo
+            bpy.data.meshes.remove(peor)
+            return False
+        bpy.data.meshes.remove(respaldo)
+        hechas.append(nombre if isinstance(nombre, str) else nombre())
+        return True
+
+    ab, nc, vol, ngons, cr = medida()
+    # ngons primero: sin mover un vértice, la mayoría de los "cruces" eran de ellos
+    if ngons and (cr or not completa):
+        etapa("ngons en triángulos", lambda: _con_bmesh(obj, _triangular_ngons),
+              lambda a, d: d[0] <= a[0] and d[4] <= a[4])
+    ab, nc, vol, ngons, cr = medida()
+    if vol <= 0 or nc:
+        etapa("orientación arreglada", lambda: _con_bmesh(obj, _orientar),
+              lambda a, d: d[0] <= a[0] and (d[1] < a[1] or d[2] > a[2]))
+    if _nonmanifold_edges(obj) and _hay_pellizcos(obj):
+        etapa("pellizcos separados", lambda: _con_bmesh(obj, _separar_pellizcos),
+              lambda a, d: d[0] < a[0])
+    if _nonmanifold_edges(obj):
+        # Una malla cerrada no pasa por acá: soldar y disolver sobre una malla sana
+        # abren huecos (una esfera rellenada salía con 3064 aristas de borde).
+        etapa("tapada", lambda: _tapar(context, obj, coser, merge_distance),
+              lambda a, d: d[0] <= a[0] and d[2] > 0)
+    if not completa:
+        return hechas
+    if _cruces(obj):
+        etapa("cruces unidos", lambda: _resolver_cruces(context, obj),
+              lambda a, d: d[0] <= a[0] and d[4] < a[4] and d[2] > 0)
+        if _estado(obj)[2] <= 0:
+            etapa("orientación arreglada", lambda: _con_bmesh(obj, _orientar),
+                  lambda a, d: d[0] <= a[0] and d[2] > a[2])
+    ab, nc, vol, ngons, cr = medida()
+    if (ab or cr or vol <= 0) and voxeles:
+        tam = voxel or min(0.2, max(0.02, max(obj.dimensions) / 400.0))
+        resultado = {}
+
+        def rehacer():
+            resultado["fiel"] = _por_voxeles_fiel(context, obj, tam)[1]
+        etapa(lambda: f"rehecha por vóxeles de {tam:.3f} mm" + (" y devuelta a su forma" if resultado.get("fiel") else ""),
+              rehacer, lambda a, d: d[0] == 0 and d[4] == 0 and d[2] > 0)
+    return hechas
+
+
+def sellar(context, obj):
+    """Red de seguridad tras cortar, fusionar o aplicar relieve: ngons en
+    triángulos y, si quedó abierta, la reparación suave. Devuelve el texto para
+    el report del operador ("" si no hizo falta nada visible)."""
+    if obj is None or obj.type != 'MESH' or not obj.data.polygons:
+        return ""
+    _con_bmesh(obj, _triangular_ngons)
+    if not _nonmanifold_edges(obj):
+        return ""
+    _reparar(context, obj, completa=False)
+    return " · quedó abierta y se tapó sola" if not _nonmanifold_edges(obj) else " · quedó abierta: pasa Reparar"
+
+
 class SIRO_OT_repair(bpy.types.Operator):
-    """Repara la malla: borra geometría suelta, degenerada e interior, suelda vértices, tapa agujeros y corrige normales"""
+    """Repara la malla por etapas, sin dejarla nunca peor: orienta las caras, separa pellizcos, cose grietas y tapa agujeros; une lo que se atraviesa; y si aún no cierra, la rehace por vóxeles y la devuelve a su forma"""
     bl_idname = "siro.repair"
     bl_label = "Reparar malla"
     bl_options = {'REGISTER', 'UNDO'}
 
+    coser: bpy.props.FloatProperty(
+        name="Coser grietas",
+        description="Bordes abiertos más cercanos que esto se cosen (grietas de un STL mal soldado)",
+        default=0.01, min=0.0, unit='LENGTH', precision=3,
+    )
     merge_distance: bpy.props.FloatProperty(
         name="Distancia de soldado",
         description="Vértices más cercanos que esto se fusionan",
@@ -60,112 +389,47 @@ class SIRO_OT_repair(bpy.types.Operator):
         min=0.0,
         precision=5,
     )
+    voxeles: bpy.props.BoolProperty(
+        name="Rehacer por vóxeles si no cierra",
+        description="Último recurso: siempre cierra; después cada vértice vuelve a la superficie original",
+        default=True,
+    )
+    voxel: bpy.props.FloatProperty(
+        name="Vóxel", description="Detalle del rehecho: más chico = más fiel y más pesado. 0 = automático",
+        default=0.0, min=0.0, unit='LENGTH', precision=3,
+    )
 
     @classmethod
     def poll(cls, context):
         obj = context.active_object
         return obj is not None and obj.type == 'MESH'
 
-    def _pasada(self):
-        for op in (
-            lambda: bpy.ops.mesh.delete_loose(),
-            lambda: bpy.ops.mesh.dissolve_degenerate(),
-            lambda: bpy.ops.mesh.remove_doubles(threshold=self.merge_distance),
-        ):
-            bpy.ops.mesh.select_all(action='SELECT')
-            op()
-        # caras interiores: residuo típico de booleans, dejan la pieza
-        # no-manifold aunque por fuera se vea cerrada
-        bpy.ops.mesh.select_all(action='DESELECT')
-        bpy.ops.mesh.select_interior_faces()
-        bpy.ops.mesh.delete(type='FACE')
-        # Pellizcos: aristas con más de dos caras y vértices en reloj de arena,
-        # donde la superficie se toca consigo misma. Se borran los VÉRTICES
-        # ofensores y el fill_holes de abajo cierra el hueco chico que dejan.
-        #
-        # Dos detalles medidos contra el cráneo de Leo, que tenía exactamente
-        # una arista de estas: select_non_manifold necesita modo vértice, y
-        # devuelve vértices sueltos —2, sin ninguna cara completa— así que un
-        # delete(type='FACE') no borra absolutamente nada. Borrar por vértice
-        # es además lo más conservador: se llevó 7 caras de 174 138.
-        # `use_boundary=False` a propósito: el borde de un agujero legítimo lo
-        # tapa fill_holes, borrarlo solo agrandaría el agujero.
-        bpy.ops.mesh.select_mode(type='VERT')
-        bpy.ops.mesh.select_all(action='DESELECT')
-        bpy.ops.mesh.select_non_manifold(
-            extend=False, use_wire=True, use_boundary=False,
-            use_multi_face=True, use_non_contiguous=True, use_verts=True,
-        )
-        bpy.ops.mesh.delete(type='VERT')
-        for op in (
-            lambda: bpy.ops.mesh.fill_holes(sides=0),
-            lambda: bpy.ops.mesh.normals_make_consistent(inside=False),
-        ):
-            bpy.ops.mesh.select_all(action='SELECT')
-            op()
-
     def execute(self, context):
         obj = context.active_object
         _make_single_user(obj)
+        _hornear_escala(obj)
         agujeros_antes, nm_antes = _mesh_stats(obj)
-
-        # Una malla ya cerrada no tiene nada que reparar, y pasarle igual el
-        # soldado y la disolución le hace daño: son operaciones que colapsan
-        # geometría, y sobre las caras de área cero que deja el relleno —que
-        # están integradas en una superficie cerrada— borran caras y abren el
-        # hueco en vez de coser. Medido sobre una esfera rellenada sana: salía
-        # con 3064 aristas de borde donde no había ninguna, y tardaba 23,5 s.
-        if nm_antes == 0:
-            self.report({'INFO'}, f"La malla ya está cerrada ({len(obj.data.polygons)} caras) — imprimible ✓")
+        cruces_antes = _cruces(obj)
+        _ab, nc_antes, vol_antes, _ng = _estado(obj)
+        if nm_antes == 0 and cruces_antes == 0 and vol_antes > 0 and nc_antes == 0:
+            self.report({'INFO'}, f"La malla ya está cerrada y sin cruces ({len(obj.data.polygons)} caras) — imprimible ✓")
             return {'FINISHED'}
 
-        # Red de seguridad: reparar puede intentar lo que quiera, pero no puede
-        # devolver la pieza peor de lo que llegó. La copia es gratis (Blender la
-        # hace por copy-on-write: 0,000 s medido sobre 373 000 caras).
-        respaldo = obj.data.copy()
-
-        # la etapa de pellizcos necesita modo vértice; el modo de selección del
-        # usuario se devuelve como estaba
-        modo_seleccion = tuple(context.scene.tool_settings.mesh_select_mode)
-
-        bpy.ops.object.mode_set(mode='EDIT')
-        self._pasada()
-        bpy.ops.object.mode_set(mode='OBJECT')
-        if _nonmanifold_edges(obj):
-            # una segunda pasada: tapar agujeros puede destapar caras interiores
-            # que la primera no veía, y viceversa
-            bpy.ops.object.mode_set(mode='EDIT')
-            self._pasada()
-            bpy.ops.object.mode_set(mode='OBJECT')
-        context.scene.tool_settings.mesh_select_mode = modo_seleccion
+        hechas = _reparar(context, obj, self.coser, self.merge_distance, True, self.voxeles, self.voxel)
 
         agujeros, no_manifold = _mesh_stats(obj)
-        if no_manifold > nm_antes:
-            peor = obj.data
-            obj.data = respaldo
-            bpy.data.meshes.remove(peor)
-            self.report(
-                {'WARNING'},
-                f"Reparar habría dejado la pieza peor ({nm_antes} → {no_manifold} aristas "
-                "no-manifold): se deshizo el cambio y la pieza quedó como estaba",
-            )
-            return {'FINISHED'}
-        bpy.data.meshes.remove(respaldo)
-
-        if no_manifold == 0:
-            estado = "imprimible ✓"
-        elif agujeros:
-            # el consejo tiene que apuntar al defecto que quedó: soldar cierra
-            # costuras separadas, pero no hace nada contra un pellizco
-            estado = "aún NO imprimible ✗ — quedan agujeros, prueba subir la distancia de soldado"
+        cruces = _cruces(obj)
+        vol = _estado(obj)[2]
+        if hechas:
+            vivo.congelar(obj)  # la malla cambió: ya no es paramétrica
+        detalle = (f"Agujeros {agujeros_antes} → {agujeros} · aristas abiertas {nm_antes} → {no_manifold} · "
+                   f"cruces {cruces_antes} → {cruces} · volumen {vol_antes:.1f} → {vol:.1f} mm³")
+        pasos = ", ".join(hechas) if hechas else "sin cambios"
+        if no_manifold == 0 and cruces == 0 and vol > 0:
+            self.report({'INFO'}, f"{detalle} ({pasos}) — imprimible ✓")
+        elif no_manifold == 0:
+            self.report({'WARNING'}, f"{detalle} ({pasos}) — cerrada, pero todavía se atraviesa: "
+                                     "activa «Rehacer por vóxeles» en el panel de rehacer (F9)")
         else:
-            estado = (
-                f"aún NO imprimible ✗ — quedan {_pinched_edges(obj)} aristas pellizcadas "
-                "(la superficie se toca consigo misma); soldar no las arregla"
-            )
-        self.report(
-            {'INFO'} if no_manifold == 0 else {'WARNING'},
-            f"Agujeros: {agujeros_antes} → {agujeros} · "
-            f"aristas no-manifold: {nm_antes} → {no_manifold} — {estado}",
-        )
+            self.report({'WARNING'}, f"{detalle} ({pasos}) — aún NO imprimible ✗: prueba un vóxel más chico (F9)")
         return {'FINISHED'}

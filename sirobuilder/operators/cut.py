@@ -2,7 +2,7 @@ import bmesh
 import bpy
 from mathutils import Vector
 
-from . import ghost_preview
+from . import ghost_preview, vivo
 from .ghost_preview import CUTTER_NAME  # noqa: F401  (lo usan los paneles como cut.CUTTER_NAME)
 
 
@@ -90,6 +90,16 @@ class SIRO_OT_add_cut_plane(bpy.types.Operator):
             size=size, location=target.matrix_world.translation
         )
         cutter = context.active_object
+        # Todo el addon encuentra el plano por su nombre EXACTO. Un plano viejo
+        # que quedó fuera de la escena (borrado con X, o colgado de un
+        # modificador fantasma) se guarda el nombre y el nuevo nacía
+        # «SiroCutter.004»: Cortar quedaba gris para siempre (3-dic-2026).
+        viejo = bpy.data.objects.get(CUTTER_NAME)
+        if viejo is not None and viejo is not cutter:
+            if viejo.users == 0:
+                bpy.data.objects.remove(viejo)
+            else:
+                viejo.name = CUTTER_NAME + ".viejo"
         cutter.name = CUTTER_NAME
         cutter.show_in_front = True
         cutter.show_transparent = True  # si no, Solid pinta el plano opaco
@@ -339,6 +349,8 @@ class SIRO_OT_cut(bpy.types.Operator):
             self.report({'ERROR'}, "No encuentro la pieza a cortar; vuelve a añadir el plano")
             return {'CANCELLED'}
         remove_preview(context)
+        from .boolean_ops import _hornear_escala
+        _hornear_escala(target)
 
         no_world = (cutter.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
         # plano al espacio local de la pieza: punto con M^-1, normal con M^T
@@ -368,6 +380,18 @@ class SIRO_OT_cut(bpy.types.Operator):
                 self.report({'ERROR'}, "El corte eliminó toda la malla — prueba conservando el otro lado")
                 return {'CANCELLED'}
 
+        # El corte ya modificó la malla: un anillo vivo se reconstruiría desde cero
+        # en la próxima perilla y se llevaría el corte. La copia de BOTH hereda
+        # `activo` y el bloqueo del original, así que también se congela.
+        vivo.congelar(target)
+        if self.side == 'BOTH':
+            vivo.congelar(other)
+        # red de seguridad: si el corte dejó la pieza abierta, se tapa sola
+        from .repair import sellar
+        avisos = [sellar(context, o) for o in ((target, other) if self.side == 'BOTH' else (target,))]
+        aviso = next((a for a in avisos if a), "")
+        if aviso:
+            self.report({'WARNING'} if "pasa Reparar" in aviso else {'INFO'}, "Cortada" + aviso)
         if not self.keep_cutter:
             bpy.data.objects.remove(cutter, do_unlink=True)
         context.view_layer.objects.active = target
