@@ -12,7 +12,10 @@ _colores_previos = {}
 
 
 def mark_active():
-    return _active
+    # Abrir otro .blend quita el handler (no es persistente) y deja `_active` en
+    # True: el botón seguía hundido sin hacer nada, y apagarlo pintaba de blanco
+    # las piezas del archivo nuevo con los colores anotados del anterior.
+    return _active and _on_depsgraph in bpy.app.handlers.depsgraph_update_post
 
 
 def _tint(scene):
@@ -31,7 +34,9 @@ def _on_depsgraph(scene, depsgraph):
 
 def disable(context=None):
     global _active
-    if not _active:
+    if not mark_active():
+        _active = False
+        _colores_previos.clear()
         return
     _active = False
     if _on_depsgraph in bpy.app.handlers.depsgraph_update_post:
@@ -57,7 +62,7 @@ class SIRO_OT_select_mark(bpy.types.Operator):
 
     def execute(self, context):
         global _active
-        if _active:
+        if mark_active():
             disable(context)
         else:
             _active = True

@@ -372,6 +372,43 @@ def main():
     check("el pie no se sube al borde", zmax <= 1.7 + p.profundidad + 0.01, f"z máx {zmax:.3f}")
     check("cerrado", abiertas(t) == 0)
 
+    print("Fuente del sistema")
+    fuentes = tx.buscar_fuentes()
+    check("encuentra fuentes instaladas", len(fuentes) > 0, f"{len(fuentes)}")
+    if fuentes:
+        bpy.context.view_layer.objects.active = t
+        ruta = next((f[0] for f in fuentes if "DejaVuSans" in f[0]), fuentes[0][0])
+        caras = len(t.data.polygons)
+        res = bpy.ops.siro.texto_fuente(fuente=ruta)
+        check("la elige y rehace el texto", res == {'FINISHED'} and p.fuente is not None
+              and len(t.data.polygons) != caras, os.path.basename(ruta))
+
+    print("Convertir en malla")
+    bpy.context.view_layer.objects.active = t
+    caras = len(t.data.polygons)
+    check("malla sin fusionar", bpy.ops.siro.texto_malla() == {'FINISHED'} and not p.activo
+          and t.parent is None and len(t.data.polygons) == caras and t.name in bpy.data.objects)
+
+    print("Lado del contorno elegido a mano")
+    for o in list(bpy.context.selected_objects):
+        o.select_set(False)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=15, depth=2, location=(0, 80, 1))
+    pl = bpy.context.active_object
+    bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=6, depth=4, location=(0, 80, 1))
+    hueco = bpy.context.active_object
+    m = pl.modifiers.new("b", 'BOOLEAN')
+    m.object, m.operation = hueco, 'DIFFERENCE'
+    bpy.context.view_layer.objects.active = pl
+    bpy.ops.object.modifier_apply(modifier="b")
+    bpy.data.objects.remove(hueco)
+    t = nuevo_texto(pl)
+    p = t.siro_texto
+    p.donde, p.texto, p.alto, p.margen = 'BORDE', "OBSEDIUM", 1.5, 0.5
+    for c, lado, lo, hi in ((1, 'AUTO', 0, 15), (1, 'FUERA', 15, 99), (2, 'AUTO', 6, 15), (2, 'DENTRO', 0, 6)):
+        p.contorno, p.lado_borde = c, lado
+        rs = [math.hypot(w.x, w.y - 80.0) for w in (t.matrix_world @ v.co for v in t.data.vertices)]
+        check(f"contorno {c} {lado}", lo < min(rs) and max(rs) < hi, f"{min(rs):.2f}..{max(rs):.2f}")
+
     print("Sin pieza")
     for o in list(bpy.context.selected_objects):
         o.select_set(False)

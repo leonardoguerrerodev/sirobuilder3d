@@ -4,13 +4,13 @@ from .operators import (
     ahusar,
     align_base,
     boolean_ops,
-    camera_nav,
     cut,
     depthmap_relief,
     extrude_down,
     gema,
     group,
     mirror,
+    regla,
     repair,
     ring,
     select_mark,
@@ -39,7 +39,6 @@ _classes = (
     shape_cut.SIRO_OT_shape_cut,
     extrude_down.SIRO_OT_extrude_plane,
     extrude_down.SIRO_OT_extrude_down,
-    camera_nav.SIRO_OT_cam_mode,
     select_mark.SIRO_OT_select_mark,
     group.SIRO_OT_group,
     group.SIRO_OT_ungroup,
@@ -50,6 +49,9 @@ _classes = (
     texto.SIRO_OT_texto_add,
     texto.SIRO_OT_texto_aplicar,
     texto.SIRO_OT_texto_releer,
+    texto.SIRO_OT_texto_fuente,
+    texto.SIRO_OT_texto_malla,
+    regla.SIRO_OT_regla_add,
     repair.SIRO_OT_repair,
     simplify.SIRO_OT_simplify,
     mirror.SIRO_OT_mirror,
@@ -69,6 +71,7 @@ _classes = (
     simplify.SIRO_OT_detalle_cancelar,
     pie.SIRO_AddonPrefs,
     pie.SIRO_MT_pie,
+    panels.SIRO_MT_relieve,
     # Una sola pestaña. El orden de registro ES el orden en que se dibujan:
     # vista y ayudas → pieza en edición (contextual, con sus subsecciones justo
     # debajo: lo que se está editando, arriba) → crear → colocar → cortar y
@@ -77,8 +80,6 @@ _classes = (
     panels.SIRO_PT_edit,
     panels.SIRO_PT_edit_talla,
     panels.SIRO_PT_edit_cabeza,
-    panels.SIRO_PT_edit_texto,
-    panels.SIRO_PT_edit_relieve,
     panels.SIRO_PT_edit_mapa,
     panels.SIRO_PT_edit_gema,
     panels.SIRO_PT_edit_engaste,
@@ -103,7 +104,7 @@ def register():
             bpy.utils.register_class(cls)
     panels._register_props()
     iconos.register()
-    camera_nav.register_keymap()
+    overlay.add_handler()  # medidas en pantalla encendidas por defecto
     pie.register_keymap()
     group.register_handler()
     texto.register_handler()
@@ -113,7 +114,6 @@ def register():
 def unregister():
     overlay.remove_handler()
     select_mark.disable()
-    camera_nav.unregister_keymap()
     pie.unregister_keymap()
     group.unregister_handler()
     texto.unregister_handler()

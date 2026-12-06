@@ -74,9 +74,9 @@ _NO_PIEZAS = (CUTTER_NAME, SHAPE_CUTTER_NAME)
 
 
 def _es_pieza(o):
-    """Metal. La gema es piedra y su asiento un hueco: no pesan como metal (el
-    engaste sí). Los quilates de la gema están en su propio panel."""
-    if o is None or o.type != 'MESH' or o.name in _NO_PIEZAS or o.get(ROL) == 'ASIENTO':
+    """Metal. La gema es piedra, su asiento un hueco y la regla una referencia: no
+    pesan como metal (el engaste sí). Los quilates de la gema están en su propio panel."""
+    if o is None or o.type != 'MESH' or o.name in _NO_PIEZAS or o.get(ROL) in ('ASIENTO', 'REGLA'):
         return False
     g = getattr(o, "siro_gema", None)
     return g is None or not g.activo

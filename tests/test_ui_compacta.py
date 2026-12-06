@@ -25,17 +25,18 @@ sys.path.insert(0, RAIZ)
 FILA, CAJA, SEP, CABECERA = 20, 10, 8, 26
 
 # Tope de alto (px) con los paneles y pliegues como vienen por defecto.
-TOPES = {
-    "Nada seleccionado": 260,
-    "Pieza común": 420,
-    "Anillo con sello": 720,
-    "Texto recto": 640,
-    "Texto en el borde de una pieza": 720,
-    "Texto en la banda del anillo": 660,
-    "Texto en el canto": 700,
-    "Gema con garras": 760,
-    "Gema con bisel": 740,
-    "Relieve sin aplicar": 560,
+TOPES = {  # revisión de UX v0.36.0 (6-dic-2026): lo medido + ~20 px
+    "Nada seleccionado": 160,
+    "Pieza común": 340,
+    "Cortar por forma abierto": 430,
+    "Anillo con sello": 690,
+    "Texto recto": 540,
+    "Texto en el borde de una pieza": 600,
+    "Texto en la banda del anillo": 560,
+    "Texto en el canto": 580,
+    "Gema con garras": 710,
+    "Gema con bisel": 670,
+    "Relieve sin aplicar": 440,
 }
 
 FALLOS = []
@@ -111,6 +112,20 @@ class L:
             FALLOS.append(f"operador inexistente: {idname}")
         return self._hoja()
 
+    def operator_menu_enum(self, idname, prop, **k):
+        """Lista que actúa al elegir: el operador y su enum tienen que existir"""
+        self.operator(idname)
+        grupo, op = idname.split(".")
+        f = getattr(getattr(bpy.ops, grupo), op, None)
+        if f is not None and prop not in f.get_rna_type().properties:
+            FALLOS.append(f"enum inexistente: {idname}.{prop}")
+        return None
+
+    def menu(self, idname, **k):
+        if not hasattr(bpy.types, idname):
+            FALLOS.append(f"menú inexistente: {idname}")
+        self._hoja()
+
     def label(self, **k):
         return self._hoja()
 
@@ -169,7 +184,7 @@ def main():
         f.layout = L()
         return f
 
-    def medir(nombre, con_tope=True):
+    def medir(nombre, con_tope=True, abrir=()):
         ctx = bpy.context
         print(f"\n=== {nombre} ===")
         estado, total = {}, 0
@@ -185,7 +200,7 @@ def main():
             if padre and estado.get(padre, "oculto") != "abierto":
                 continue
             opciones = getattr(c, "bl_options", set())
-            cerrado = "DEFAULT_CLOSED" in opciones and not L.abrir_todo
+            cerrado = "DEFAULT_CLOSED" in opciones and not L.abrir_todo and c.__name__ not in abrir
             estado[c.__name__] = "cerrado" if cerrado else "abierto"
             alto = 0 if "HIDE_HEADER" in opciones else CABECERA
             for cabecera in ("draw_header", "draw_header_preset"):
@@ -229,6 +244,9 @@ def main():
         cubo = bpy.context.active_object
         sel(cubo)
         medir("Pieza común", con_tope)
+        bpy.context.scene.siro_cut_modo = 'FORMA'
+        medir("Cortar por forma abierto", con_tope, abrir={"SIRO_PT_cut"})
+        bpy.context.scene.siro_cut_modo = 'PLANO'
         sel()
         bpy.ops.siro.ring_add()
         anillo = bpy.context.active_object

@@ -55,15 +55,20 @@ class SIRO_OT_toggle_dims(bpy.types.Operator):
     bl_label = "Dimensiones en pantalla"
 
     def execute(self, context):
-        global _handler
         if _handler is None:
-            _handler = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
+            add_handler()
         else:
             remove_handler()
         for area in context.screen.areas:
             if area.type == 'VIEW_3D':
                 area.tag_redraw()
         return {'FINISHED'}
+
+
+def add_handler():
+    global _handler
+    if _handler is None:
+        _handler = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
 
 
 def remove_handler():

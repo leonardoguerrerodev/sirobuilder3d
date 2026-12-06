@@ -39,7 +39,6 @@ ACCIONES = (
     ('ACOPLE', "Modo Acople", 'SNAP_ON', "siro.snap_dock", {}),
     ('REALISTA', "Vista realista", 'MATERIAL', "siro.vista_realista", {}),
     ('FLECHAS', "Flechas de la pieza", 'ORIENTATION_LOCAL', "siro.flechas_locales", {}),
-    ('CAMARA', "Modo Cámara", 'VIEW_PAN', "siro.cam_mode", {}),
     ('MARCAR', "Marcar selección", 'RESTRICT_SELECT_OFF', "siro.select_mark", {}),
     ('MEDIDAS', "Dimensiones en pantalla", 'DRIVER_DISTANCE', "siro.toggle_dims", {}),
     ('DUPLICAR', "Duplicar", 'DUPLICATE', "object.duplicate_move", {}),

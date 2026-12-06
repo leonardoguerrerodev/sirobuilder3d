@@ -420,6 +420,11 @@ Escape o clic derecho cancela sin tocar la pieza"""
         return obj is not None and obj.type == 'MESH' and context.mode == 'OBJECT'
 
     def invoke(self, context, event):
+        # Desde la lista del panel o el menú circular llega solo la forma:
+        # Recortar/Partir y Conservar salen de lo elegido en el panel
+        for prop, de_escena in (("action", "siro_action"), ("keep", "siro_keep")):
+            if not self.properties.is_property_set(prop):
+                setattr(self, prop, getattr(context.scene, de_escena))
         if context.area is None or context.area.type != 'VIEW_3D':
             self.report({'ERROR'}, "Pon el cursor sobre el viewport 3D antes de cortar")
             return {'CANCELLED'}

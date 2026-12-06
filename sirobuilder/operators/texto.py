@@ -23,8 +23,10 @@ que corre seguro desde un callback `update=`. Probado: la curva de texto sin
 enlazar pasa a malla y extruida queda cerrada.
 """
 
+import array
 import bisect
 import math
+import os
 
 import bmesh
 import bpy
@@ -56,6 +58,12 @@ TRAYECTORIAS = (
     ('CURVA', "Curva propia", "Sobre una curva que dibujes. El texto se cuelga de ella"),
     ('BORDE', "Borde de la pieza", "Rodea un contorno de la pieza —el borde, un agujero— o de otra, como la "
                                    "gema o su bisel, y se apoya en la superficie: sigue biseles y abombados"),
+)
+
+LADOS_BORDE = (
+    ('AUTO', "Automático", "Hacia el metal: adentro del borde exterior, afuera de un agujero o de la gema"),
+    ('FUERA', "Afuera", "Por fuera del contorno: alrededor de un labio levantado, una isla o la pieza entera"),
+    ('DENTRO', "Adentro", "Por dentro del contorno"),
 )
 
 CARAS = (
@@ -98,6 +106,12 @@ def _set_donde(self, valor):
 # un dict y no en el objeto porque escribir datos desde un `draw` o un `update=`
 # arma bucles de redibujado (ver `panels.poner`).
 _info = {}
+
+# Letras sólidas planas de la última reconstrucción, por objeto: (clave, bmesh, ancho).
+# Ver `construir`. ponytail: los textos borrados dejan su entrada; pesa poco.
+_planas = {}
+# BVH del anillo por malla y estado: ver `_Superficie`.
+_arboles = {}
 
 LADOS = (
     ('FUERA', "Por fuera", "Las letras por fuera de la curva, leídas por arriba"),
@@ -199,7 +213,6 @@ def _extruir(bm, solape, alto, fundido, pasos=6):
     """
     f = max(0.0, min(fundido, alto))
     normales = _normales_borde(bm) if f > 0.0 else {}
-    radios = _radios_fundido(bm, normales, f) if f > 0.0 else {}
     for v in bm.verts:
         v.co.z = -solape
     _subir(bm, bm.faces[:], alto)
@@ -220,75 +233,11 @@ def _extruir(bm, solape, alto, fundido, pasos=6):
         _, i, dist = arbol.find((v.co.x, v.co.y, 0.0))
         if i is None or dist > 1e-4:
             continue
-        xy, n = lista[i]
-        fv = radios.get(xy, f)
-        h = min(max(v.co.z, 0.0), fv)
-        d = fv - math.sqrt(max(0.0, fv * fv - (fv - h) * (fv - h)))
+        n = lista[i][1]
+        h = min(max(v.co.z, 0.0), f)
+        d = f - math.sqrt(max(0.0, f * f - (f - h) * (f - h)))
         v.co.x += n.x * d
         v.co.y += n.y * d
-
-
-def _radios_fundido(bm, normales, f):
-    """Radio de fundido de cada vértice del contorno, topado por el espacio que tiene.
-
-    Con el mismo radio en todas partes, los filetes de dos letras vecinas se pisaban,
-    el de un hueco chico (la «o») lo daba vuelta, y junto a una esquina entrante el
-    corrimiento se cruzaba solo: 684 cruces con fundido 0,24 en «ODONTOLOGA» (texto
-    de Leo, 5-dic-2026). Cada vértice tira un rayo en planta, por donde se va a
-    correr, contra las paredes de SU letra: su radio es a lo más el 45 % de lo que
-    encuentra (la otra mitad es del filete de enfrente). Contra las letras vecinas
-    no se topa: ahí los pies se superponen y Fusionar los une, como el metal. Topado
-    también contra ellas, dos letras juntas perdían el fundido (Leo, 5-dic-2026).
-    Después se toma el mínimo con los vecinos del contorno, para que una esquina
-    no salga en pico."""
-    bordes = [e for e in bm.edges if e.is_boundary]
-    if not bordes:
-        return {}
-    # isla (letra o trozo de letra, como el punto de la «i») de cada cara
-    isla = {}
-    for c in bm.faces:
-        if c in isla:
-            continue
-        isla[c] = c.index
-        pila = [c]
-        while pila:
-            g = pila.pop()
-            for e in g.edges:
-                for h in e.link_faces:
-                    if h not in isla:
-                        isla[h] = c.index
-                        pila.append(h)
-    por_isla = {}
-    for e in bordes:
-        por_isla.setdefault(isla[e.link_faces[0]], []).append(e)
-    paredes, de_vertice = {}, {}
-    for k_isla, es in por_isla.items():
-        pv, pf = [], []
-        for e in es:
-            a, b = e.verts[0].co, e.verts[1].co
-            k = len(pv)
-            pv += [(a.x, a.y, -1.0), (b.x, b.y, -1.0), (b.x, b.y, 1.0), (a.x, a.y, 1.0)]
-            pf.append((k, k + 1, k + 2, k + 3))
-            for v in e.verts:
-                de_vertice[v] = k_isla
-        paredes[k_isla] = BVHTree.FromPolygons(pv, pf)
-    radio = {}
-    for v in de_vertice:
-        xy = (v.co.x, v.co.y)
-        m = normales.get(xy)
-        if m is None:
-            continue
-        n = Vector((m.x, m.y, 0.0)).normalized()
-        golpe = paredes[de_vertice[v]].ray_cast(Vector((xy[0], xy[1], 0.0)) + n * 1e-4, n, 4.0 * f)
-        libre = (golpe[3] + 1e-4) if golpe[0] is not None else 4.0 * f
-        # el corrimiento real es `radio · |m|` (inglete): se descuenta
-        radio[v] = min(f, 0.45 * libre / max(1.0, m.length))
-    final = {}
-    for v, r in radio.items():
-        cerca = [w for e in v.link_edges if e.is_boundary for w in e.verts if w is not v and w in radio]
-        segundos = [u for w in cerca for e in w.link_edges if e.is_boundary for u in e.verts if u in radio]
-        final[(v.co.x, v.co.y)] = min([r] + [radio[w] for w in cerca + segundos])
-    return final
 
 
 def _normales_borde(bm):
@@ -455,12 +404,24 @@ class _Superficie:
         self.arbol = None
         self.cache = {}
         if p.anillo is not None and p.anillo.type == 'MESH' and p.anillo.data.polygons:
-            bm = bmesh.new()
-            bm.from_mesh(p.anillo.data)
-            bm.transform(_escalar(p.anillo))  # un anillo ya aplicado puede estar escalado
-            self.arbol = BVHTree.FromBMesh(bm)
-            bm.free()
-            self.lejos = max(v.co.length for v in p.anillo.data.vertices) * max(map(abs, p.anillo.scale)) + 5.0
+            # El árbol de un anillo de 52 000 caras se rehacía en cada paso del
+            # slider sin que el anillo cambiara. La clave es su malla al byte.
+            me = p.anillo.data
+            co = array.array('f', bytes(12 * len(me.vertices)))
+            me.vertices.foreach_get("co", co)
+            idx = array.array('i', bytes(4 * len(me.loops)))
+            me.loops.foreach_get("vertex_index", idx)
+            clave = (me.as_pointer(), tuple(p.anillo.scale), len(me.polygons),
+                     hash(co.tobytes()), hash(idx.tobytes()))
+            guardado = _arboles.get(p.anillo.name)
+            if guardado is None or guardado[0] != clave:
+                bm = bmesh.new()
+                bm.from_mesh(me)
+                bm.transform(_escalar(p.anillo))  # un anillo ya aplicado puede estar escalado
+                lejos = max(v.co.length for v in me.vertices) * max(map(abs, p.anillo.scale)) + 5.0
+                guardado = _arboles[p.anillo.name] = (clave, BVHTree.FromBMesh(bm), lejos)
+                bm.free()
+            self.arbol, self.lejos = guardado[1], guardado[2]
 
     def __call__(self, th, y):
         clave = (round(th, 7), round(y, 5))
@@ -822,6 +783,8 @@ class _Contorno:
             # Hacia el metal: adentro del borde exterior, afuera de un agujero. Una
             # vuelta de OTRA pieza (la gema) se rodea por afuera.
             afuera = self.agujero != (fuente is not None)
+            if p.lado_borde != 'AUTO':  # elegido a mano (Leo, 5-dic-2026)
+                afuera = p.lado_borde == 'FUERA'
             signo = 1.0 if afuera else -1.0
             # ¿Cabe la franja? Corrida más allá del centro, una vuelta sigue girando
             # igual (el área no cambia de signo) pero sus tramos quedan al revés.
@@ -829,7 +792,7 @@ class _Contorno:
             al_reves = sum(1 for i in range(len(vuelta))
                            if (vuelta[i] - vuelta[i - 1]).dot(lejos[i] - lejos[i - 1]) < 0.0)
             if al_reves > len(vuelta) / 2:
-                avisos.append("El margen y el alto no caben en este contorno")
+                avisos.append("La distancia al borde y el alto no caben en este contorno")
                 return
             media = _correr(vuelta, (p.margen + p.alto / 2.0) * signo)
             vuelta = media[::-1]
@@ -1018,14 +981,6 @@ def construir(p):
     if guia is not None and p.repartir:
         espaciado = _repartir(p, _largo(*guia), guia[1], avisos)
 
-    bm = _letras(p, espaciado)
-    if not bm.faces:
-        return bm
-    if guia is not None and guia[1] and not p.repartir:
-        xs = [v.co.x for v in bm.verts]
-        if max(xs) - min(xs) > _largo(*guia):
-            avisos.append("El texto da más de una vuelta: baja el alto o el espaciado")
-
     # Siempre medido "hacia afuera del metal". El grabado es el relieve dado
     # vuelta: va de -profundidad a +solape, y su fundido redondea el borde del corte.
     # El solape entra en el metal para que Fusionar no deje una costura. En una
@@ -1035,20 +990,39 @@ def construir(p):
     apoyo = cara if cara is not None else (contorno if contorno is not None and not contorno.canto else None)
     if apoyo is not None:
         solape = min(SOLAPE, (apoyo.zhi - apoyo.zlo) / 2.0)
-    _extruir(bm, solape, p.profundidad, p.fundido)
+    paso = max(0.05, p.detalle)
+    en_y = p.lugar != 'PLANO' or contorno is not None or cara is not None
+
+    # Las letras sólidas, todavía planas, no dependen de dónde van: mover Ángulo,
+    # Posición o Desplazamiento las reusaba igual (0,3 s de 0,9 por paso del slider
+    # con Detalle 0,05). La clave lleva todo lo que las define.
+    clave = (p.texto, p.fuente and (p.fuente.as_pointer(), p.fuente.filepath), p.alto, espaciado,
+             _centrado(p), paso, en_y, solape, p.profundidad, p.fundido, p.operacion)
+    nombre = p.id_data.name if p.id_data is not None else None
+    guardado = _planas.get(nombre)
+    if guardado is not None and guardado[0] == clave:
+        bm, ancho = guardado[1].copy(), guardado[2]
+    else:
+        bm = _letras(p, espaciado)
+        if not bm.faces:
+            return bm
+        xs = [v.co.x for v in bm.verts]
+        ancho = max(xs) - min(xs)
+        _subdividir(bm, paso, 0)
+        if en_y:
+            _subdividir(bm, paso, 1)  # para seguir el lomo de la media caña o un bisel
+        _extruir(bm, solape, p.profundidad, p.fundido)
+        if p.operacion == 'GRABADO':
+            for v in bm.verts:
+                v.co.z = -v.co.z
+        if nombre is not None:
+            if guardado is not None:
+                guardado[1].free()
+            _planas[nombre] = (clave, bm.copy(), ancho)
+    if guia is not None and guia[1] and not p.repartir and ancho > _largo(*guia):
+        avisos.append("El texto da más de una vuelta: baja el alto o el espaciado")
     if apoyo is not None:
         apoyo.pie = (max(0.0, min(p.fundido, p.profundidad)), p.operacion == 'GRABADO')
-    if p.operacion == 'GRABADO':
-        for v in bm.verts:
-            v.co.z = -v.co.z
-
-    # Subdividir DESPUÉS del fundido: sobre el sólido los planos cortan igual, y el
-    # filete se calcula sobre el contorno limpio de la fuente. Subdividido antes,
-    # los vértices nuevos junto a las esquinas cruzaban el filete (de 8 a 77 cruces).
-    paso = max(0.05, p.detalle)
-    _subdividir(bm, paso, 0)
-    if p.lugar != 'PLANO' or contorno is not None or cara is not None:
-        _subdividir(bm, paso, 1)  # para seguir el lomo de la media caña o un bisel
 
     if contorno is not None:
         contorno.colocar(bm, p.girar)
@@ -1278,7 +1252,7 @@ class SIRO_PG_texto(bpy.types.PropertyGroup):
                     "los agujeros e islas de mayor a menor",
     )
     margen: bpy.props.FloatProperty(
-        name="Margen", description="Distancia del contorno a las letras",
+        name="Distancia al borde", description="Cuánto se separan las letras del contorno, por dentro o por fuera",
         default=0.5, min=0.0, unit='LENGTH', update=_reconstruir,
     )
     girar: bpy.props.BoolProperty(
@@ -1287,6 +1261,8 @@ class SIRO_PG_texto(bpy.types.PropertyGroup):
                     "(cabeza hacia afuera); giradas, bien abajo: con Posición en 180°, como una moneda",
     )
     cara: bpy.props.EnumProperty(name="Cara", items=CARAS, default='ARRIBA', update=_reconstruir)
+    lado_borde: bpy.props.EnumProperty(name="Lado", items=LADOS_BORDE, default='AUTO', update=_reconstruir,
+                                       description="De qué lado del contorno van las letras")
     repartir: bpy.props.BoolProperty(
         name="Repartir", default=False, update=_reconstruir,
         description="El espaciado se ajusta solo para que el texto cubra el trecho que digas del contorno",
@@ -1307,6 +1283,75 @@ class SIRO_PG_texto(bpy.types.PropertyGroup):
         name="Detalle", description="Cada cuántos mm se subdivide para curvarse. Más chico = más suave",
         default=0.25, min=0.05, max=2.0, unit='LENGTH', update=_reconstruir,
     )
+
+
+# ---------------------------------------------------------------- fuentes del sistema
+
+_EXT_FUENTES = ('.ttf', '.otf', '.ttc')
+# Los items de un enum dinámico tienen que seguir vivos mientras Blender los usa:
+# si la lista se arma dentro del callback, Python la libera y el menú muestra basura.
+_fuentes = []
+
+
+def _carpetas_fuentes():
+    casa = os.path.expanduser("~")
+    return (os.path.join(casa, ".local", "share", "fonts"), os.path.join(casa, ".fonts"),
+            "/usr/share/fonts", "/usr/local/share/fonts",                      # Linux
+            "/Library/Fonts", "/System/Library/Fonts", os.path.join(casa, "Library", "Fonts"),  # macOS
+            os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))   # Windows
+
+
+def buscar_fuentes():
+    """Llena `_fuentes` con las tipografías instaladas: (ruta, nombre, ruta).
+    ponytail: el nombre sale del archivo, no de la tabla de la fuente; para
+    buscar alcanza («DejaVuSans Bold»)."""
+    vistas = {}
+    for carpeta in _carpetas_fuentes():
+        for raiz, _dirs, archivos in os.walk(carpeta):
+            for a in archivos:
+                base, ext = os.path.splitext(a)
+                if ext.lower() in _EXT_FUENTES:
+                    vistas.setdefault(base.replace("-", " ").replace("_", " "), os.path.join(raiz, a))
+    _fuentes[:] = [(ruta, nombre, ruta) for nombre, ruta in sorted(vistas.items(), key=lambda x: x[0].lower())]
+    return _fuentes
+
+
+class SIRO_OT_texto_fuente(bpy.types.Operator):
+    """Elige una tipografía instalada en el sistema. Escribe para buscarla"""
+    bl_idname = "siro.texto_fuente"
+    bl_label = "Fuentes del sistema"
+    bl_options = {'REGISTER', 'UNDO'}
+    bl_property = "fuente"
+
+    fuente: bpy.props.EnumProperty(name="Fuente", items=lambda self, context: _fuentes)
+    # Botón 📁: una fuente suelta (bajada, sin instalar), con el explorador de archivos
+    archivo: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    filepath: bpy.props.StringProperty(subtype='FILE_PATH', options={'SKIP_SAVE'})
+    filter_glob: bpy.props.StringProperty(default="*.ttf;*.otf;*.ttc;*.pfb", options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return _es_texto(context.active_object)
+
+    def invoke(self, context, event):
+        if self.archivo:
+            context.window_manager.fileselect_add(self)
+            return {'RUNNING_MODAL'}
+        if not buscar_fuentes():
+            self.report({'WARNING'}, "No encontré fuentes instaladas")
+            return {'CANCELLED'}
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        try:
+            ruta = self.filepath if self.archivo else self.fuente
+            fuente = bpy.data.fonts.load(ruta, check_existing=True)
+        except RuntimeError:
+            self.report({'ERROR'}, f"Blender no pudo abrir {os.path.basename(ruta)}")
+            return {'CANCELLED'}
+        context.active_object.siro_texto.fuente = fuente
+        return {'FINISHED'}
 
 
 def _num(items, ident):
@@ -1396,6 +1441,27 @@ sin anillo, la otra pieza seleccionada"""
             # el boolean no hizo nada: el texto sigue siendo texto vivo (y bloqueado)
             p.activo = True
         return res
+
+
+class SIRO_OT_texto_malla(bpy.types.Operator):
+    """Deja el texto como malla suelta, sin fusionarlo: ya no se rehace con las perillas. Después se fusiona o se graba con los botones de siempre"""
+    bl_idname = "siro.texto_malla"
+    bl_label = "Convertir en malla"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _es_texto(context.active_object)
+
+    def execute(self, context):
+        from . import vivo
+        txt = context.active_object
+        vivo.congelar(txt)
+        # sin padre, como al fusionar: es una pieza más y la matriz de mundo no cambia
+        mw = txt.matrix_world.copy()
+        txt.parent = None
+        txt.matrix_world = mw
+        return {'FINISHED'}
 
 
 class SIRO_OT_texto_releer(bpy.types.Operator):

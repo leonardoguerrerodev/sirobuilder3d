@@ -4,14 +4,81 @@ import bpy
 from . import vivo
 
 
+_MARCA = "siro_pieza"
+
+
+def _marcar_pieza(obj):
+    """Marca las caras de la pieza antes de un boolean; devuelve cuántas ranuras
+    de material tenía. Las caras que salgan sin marca vienen del cortador."""
+    me = obj.data
+    capa = me.attributes.get(_MARCA) or me.attributes.new(_MARCA, 'BOOLEAN', 'FACE')
+    capa.data.foreach_set("value", [True] * len(me.polygons))
+    return len(me.materials)
+
+
+def _heredar_material(obj, ranuras):
+    """Las caras que puso el cortador toman el material de la pieza: el de la
+    cara vecina, así un hueco en la plata sale plata y uno en el oro, oro.
+
+    Sin esto Blender agrega las ranuras del cortador a la pieza y deja cada
+    cara del cortador en la ranura de su mismo número: caras del cortador en
+    su ranura 2 caían en la ranura 2 de la pieza, que estaba vacía, y salían
+    blancas (Anillo.002 de Leo, 5-dic-2026: 3984 caras).
+    También quita las ranuras que trajo el cortador."""
+    import collections
+    me = obj.data
+    if me.attributes.get(_MARCA) is None:
+        return
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    capa = bm.faces.layers.bool.get(_MARCA)
+    hechas = {f for f in bm.faces if f[capa]}
+    if hechas and len(hechas) < len(bm.faces):
+        # de la pieza hacia adentro del hueco, cara vecina por cara vecina
+        cola = collections.deque(f for f in hechas
+                                 if any(g not in hechas for e in f.edges for g in e.link_faces))
+        while cola:
+            f = cola.popleft()
+            for e in f.edges:
+                for g in e.link_faces:
+                    if g not in hechas:
+                        g.material_index = f.material_index
+                        hechas.add(g)
+                        cola.append(g)
+        # ponytail: un trozo del cortador que no toca la pieza toma el material más usado
+        sueltas = [f for f in bm.faces if f not in hechas]
+        if sueltas:
+            comun = collections.Counter(f.material_index for f in bm.faces if f[capa]).most_common(1)[0][0]
+            for f in sueltas:
+                f.material_index = comun
+        bm.to_mesh(me)
+    bm.free()
+    me.attributes.remove(me.attributes[_MARCA])
+    usadas = set()
+    if me.polygons:
+        idx = [0] * len(me.polygons)
+        me.polygons.foreach_get("material_index", idx)
+        usadas = set(idx)
+    for i in range(len(me.materials) - 1, ranuras - 1, -1):
+        if i not in usadas:
+            me.materials.pop(index=i)
+    me.update()
+
+
 def _apply_bool(context, obj, cortador, operation, solver):
-    """Un boolean aplicado de una: lo usan el corte por forma y el relleno"""
+    """Un boolean aplicado de una: lo usan el corte por forma y el relleno.
+    Sus cortadores son mallas internas sin material, así que lo que agregan
+    siempre toma el material de la pieza."""
     mod = obj.modifiers.new("SiroBool", 'BOOLEAN')
     mod.object = cortador
     mod.operation = operation
     mod.solver = solver
     context.view_layer.objects.active = obj
-    bpy.ops.object.modifier_apply(modifier=mod.name)
+    ranuras = _marcar_pieza(obj)
+    try:
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+    finally:
+        _heredar_material(obj, ranuras)
 
 
 def _make_single_user(obj):
@@ -194,12 +261,19 @@ La pieza activa (la última que clickeaste) es la que recibe el resultado"""
             mod.object = tool
             mod.operation = self.operation
             mod.solver = solver
+            # Restar no pinta: el hueco queda del material de la pieza. Fusionar
+            # queda como Blender: la cara de la ranura N de la herramienta va a
+            # la ranura N de la pieza.
+            ranuras = _marcar_pieza(target) if self.operation == 'DIFFERENCE' else None
             try:
                 bpy.ops.object.modifier_apply(modifier=mod.name)
             except RuntimeError:
                 target.modifiers.remove(mod)
                 sin_efecto.append(tool.name)
                 continue
+            finally:
+                if ranuras is not None:
+                    _heredar_material(target, ranuras)
             if _mesh_fingerprint(target) == antes:
                 # el boolean no cambió nada: la pieza NO se borra, si no
                 # desaparecería sin haber aportado al resultado

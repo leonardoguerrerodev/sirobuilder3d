@@ -22,6 +22,14 @@ blender -b -P test_tools.py
 blender -b -P tests/test_ghost_fase1.py
 blender -b --factory-startup -P tests/test_ring_texto.py
 blender -b --factory-startup -P tests/test_texto_borde.py
+blender -b --factory-startup -P tests/test_texto_cache.py
+blender -b --factory-startup -P tests/test_ui_compacta.py      # alto de la barra por situación, con topes
+blender -b --factory-startup -P tests/test_transformar.py      # lectura de Mover/Rotar/Escalar
+blender -b --factory-startup -P tests/test_regla.py
+blender -b --factory-startup -P tests/test_restar_material.py
+blender -b --factory-startup -P tests/test_relieve_bordes.py
+blender -b --factory-startup -P tests/test_forma_imagen.py
+blender -b --factory-startup -P tests/test_reparar.py          # necesita tests/datos/mallas_leo.blend (no está en git)
 ```
 
 ## Estado
@@ -310,6 +318,27 @@ blender -b --factory-startup -P tests/test_texto_borde.py
   - **Relieve desde imagen liso:** la pared sigue la curva de la silueta en vez de una escalera de píxeles, y los cantos quedan marcados para que el sombreado no se corra (`tests/test_relieve_bordes.py`).
   - **Texto:** «Recta» se apoya en cualquier pieza, no solo en el sello de un anillo. En el borde de un relieve, la guía se remuestrea y suaviza (antes daba media vuelta y destrozaba las letras). El fundido se topa por el espacio de cada letra (las vecinas sí se superponen), y su pie sigue el plano de la letra, así no se sube a un borde levantado al lado.
   - ⚠️ Pendiente: fusionar un texto con fundido deja la pieza cerrada pero con cruces (656 en la gota de Leo; 0 sin fundido). Por ahora, pasar Reparar después.
+- 🧪 **v0.32.6 → v0.34.4 — fundido, regla, fuentes y velocidad (5-dic-2026).**
+  - **Fundido del texto:** probé una superficie de altura (v0.32.6), pero tardaba 10 s por perilla. En v0.34.0 se revirtió a pedido de Leo a la lógica del respaldo del 3-dic.
+  - **Regla a tamaño real** (`operators/regla.py`): 50 × 10 × 0,6 mm con marcas cada mm, no pesa como metal. `tests/test_regla.py`.
+  - **Fuentes del sistema:** una lupa busca entre las tipografías instaladas (`siro.texto_fuente`).
+  - **Solo malla:** congela el texto como pieza suelta, sin fusionarlo.
+  - **Lado del borde** (Automático/Afuera/Adentro), y «Margen» pasa a llamarse «Distancia al borde».
+  - **Restar ya no pinta los huecos:** las caras del cortador toman el material de la cara vecina. `tests/test_restar_material.py`.
+  - **Ángulo del texto el doble de rápido:** caché de letras planas y del BVH del anillo. `tests/test_texto_cache.py`.
+- 🧪 **v0.35.0 — Mover · Rotar · Escalar con la medida en vivo (6-dic-2026).**
+  - En Colocar están las herramientas nativas de Blender. Otro clic vuelve a Seleccionar.
+  - El header de Colocar muestra lo que se está haciendo: «X = 123.21 mm», «Z = 30.00°» o «X = ×1.500», con la letra en el color del eje.
+  - Blender no expone el valor de un G/R/S en curso, así que se mide contra la `matrix_world` guardada mientras no hay transformación (`Window.modal_operators`). Respeta «Flechas de la pieza». Al terminar queda la lectura final en gris; si se cancela, no queda nada. `ui/transformar.py`, `tests/test_transformar.py`.
+  - **Marcar selección:** tras abrir otro .blend ya no pinta de blanco las piezas del archivo nuevo.
+- 🧪 **v0.36.0 — revisión de UX: barra más corta y más clara (6-dic-2026).**
+  - Reglas de la barra (docstring de `ui/panels.py`): lista ▾ para 4 o más opciones, botones partidos para 2 o 3, dos números hermanos en una fila, cajas de aviso solo para errores.
+  - **Vista:** se borró el Modo Cámara. La Regla pasó a esta fila. Las medidas en pantalla quedan encendidas por defecto.
+  - **Crear:** `[Anillo][Texto][Gema]` + `[Forma ▾][Relieve ▾]`. Elegir la forma la agrega; los lados van en F9 y se recuerdan.
+  - **Colocar:** una sola fila de iconos (Mover, Rotar, Escalar · Base · Espejo X/Y/Z). La tabla muestra 2 decimales (`siro_pos/siro_rot/siro_med`, get/set sobre los nativos); al hacer clic se ve el número completo.
+  - **Texto vivo:** sin subpanel. Relieve│Grabado y Profundidad van junto al botón de confirmar. La fuente es un botón con su nombre (lupa) más 📁. Alto y Espaciado en una fila. «Pieza» pasa a llamarse «Sobre». Lado y Girar van en «Más opciones».
+  - **Cortar por forma:** «Dibujar forma ▾» empieza a dibujar al elegir, y «Conservar» aparece solo con Recortar. **Malla:** grilla de 3 columnas, con Agrupar/Desagrupar en un botón.
+  - Alto medido: texto en el borde de 712 a 576 px, pieza común de 370 a 320. Los topes de `test_ui_compacta` se bajaron a lo nuevo.
 - ⬜ Pendiente (pedido de Leo, 3-dic-2026): top **Facetado** (rombo/cuadrado empujado desde adentro; código en `menu_circular_ring_out_limit.md`, con un bug ya identificado en `_seccion_facetada`), ∅ y talla medidos en anillos aplicados, «Listo para fundir» (espesor mínimo de pared en rojo), fuentes favoritas del texto, repetir el último trazo del corte por forma, vaciado con pared de X mm, compensar la contracción de fundición, exportar STL para imprimir/fundir con chequeo previo. Descartados por Leo: talla US/EU, cotización, bebederos.
 - ⬜ Fase 4 (nice to have): vaciar/cascarón (FDM), texto 3D de un clic.
 
