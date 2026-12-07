@@ -1,3 +1,5 @@
+import math
+
 import bmesh
 import bpy
 import numpy as np
@@ -266,6 +268,21 @@ def _tapar(context, obj, coser, merge_distance):
     _con_bmesh(obj, _triangular_ngons)
 
 
+def _por_octree(context, obj, voxel):
+    """Rehecho con cantos: Remesh «Sharp» (octree con dual contouring) pone los
+    vértices sobre los cantos vivos en vez de dejarlos en la grilla. El vóxel +
+    Shrinkwrap deja el canto en serrucho del tamaño del vóxel: cada vértice de la
+    grilla cae a la cara de arriba o a la pared (Relieve.011, 6-dic-2026). La
+    celda queda como el vóxel pedido; tope en profundidad 10 (~1 M caras)."""
+    mod = obj.modifiers.new("SiroRepara", 'REMESH')
+    mod.mode = 'SHARP'
+    mod.scale = 0.99
+    mod.octree_depth = max(6, min(10, math.ceil(math.log2(max(obj.dimensions) / (voxel * mod.scale)))))
+    mod.sharpness = 1.0
+    mod.use_remove_disconnected = False
+    return _aplicar(context, obj, mod)
+
+
 def _por_voxeles_fiel(context, obj, voxel):
     """Vóxeles y después cada vértice de vuelta a la superficie que había
     (Shrinkwrap al punto más cercano): cierra como el vóxel y conserva la forma.
@@ -349,6 +366,9 @@ def _reparar(context, obj, coser=0.01, merge_distance=0.0001, completa=True, vox
     ab, nc, vol, ngons, cr = medida()
     if (ab or cr or vol <= 0) and voxeles:
         tam = voxel or min(0.2, max(0.02, max(obj.dimensions) / 400.0))
+        sana = lambda a, d: d[0] == 0 and d[1] == 0 and d[4] == 0 and d[2] > 0
+        if etapa(f"rehecha con cantos (celda de {tam:.3f} mm)", lambda: _por_octree(context, obj, tam), sana):
+            return hechas
         resultado = {}
 
         def rehacer():
