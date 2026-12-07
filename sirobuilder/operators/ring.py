@@ -284,6 +284,9 @@ def contorno_top(forma, largo, ancho, redondeo, giro, n=128):
                 h = b if t <= 0.35 else b * math.sqrt(max(0.0, 1.0 - ((t - 0.35) / 0.65) ** 2))
                 arriba.append((-a + 2.0 * a * t, h))
             pts = arriba + [(x, -y) for x, y in reversed(arriba)]
+        elif forma == 'ROMBO':
+            # El punzón (ver `_punzon`): no es un top de la lista, por eso no está en TOPS.
+            pts = [(a, 0.0), (0.0, b), (-a, 0.0), (0.0, -b)]
         else:  # RECTANGULO: pelado, que `_redondear` le pone las esquinas
             pts = [(a, b), (-a, b), (-a, -b), (a, -b)]
         return pts
@@ -341,6 +344,277 @@ def _rango_y(contorno, x):
     return min(ys), max(ys), len(ys)
 
 
+# ── Punzón bajo tela ──────────────────────────────────────────────────────────
+# Un prisma (por ahora un rombo) acostado bajo la cara de afuera del anillo, que la
+# empuja: el anillo es una tela elástica que marca su forma. Es una superficie más
+# en el `max` del radio exterior —como la placa del sello—, así que sigue siendo un
+# solo barrido sin boolean.
+
+# ponytail: calibración de «Tensión» a ojo; si Leo se queda con ese modo, se afina acá.
+TENSION_CAIDA = 3.0       # caída a tensión 1, en múltiplos del alto que tiene que bajar la tela
+TENSION_SUAVIZADO = 0.25  # suavizado a tensión 1, en fracción del lado corto del rombo
+
+
+def _dist_contorno(pts, x, y):
+    """Distancia con signo de (x, y) al contorno cerrado `pts`: negativa adentro"""
+    n = len(pts)
+    mejor = float('inf')
+    dentro = False
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        dx, dy = x1 - x0, y1 - y0
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 < 1e-18 else max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / L2))
+        mejor = min(mejor, math.hypot(x - x0 - t * dx, y - y0 - t * dy))
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * dx / dy:
+            dentro = not dentro
+    return -mejor if dentro else mejor
+
+
+def _f_curva(u, c):
+    """Fracción de la caída ya hecha a la distancia normalizada `u` (0 en el borde
+    del rombo, 1 en la banda). `c` = Curva: −1 cintura —aterriza TANGENTE en la
+    banda, f′(1) = 0—, 0 recta, +1 abombada —sale horizontal de la cara, f′(0) = 0,
+    como un cojín—. Fuera de [0, 1] sigue recta con la pendiente del extremo."""
+    if u < 0.0:
+        return (1.0 - c) * u
+    if u > 1.0:
+        return 1.0 + (1.0 + c) * (u - 1.0)
+    return u - c * u * (1.0 - u)
+
+
+def _df_curva(u, c):
+    if u < 0.0:
+        return 1.0 - c
+    if u > 1.0:
+        return 1.0 + c
+    return 1.0 - c * (1.0 - 2.0 * u)
+
+
+def _filete_f(ua, fa, ma, f_obj):
+    """Empalme cuadrático (Bézier) entre la curva —en `ua`, valor `fa`, pendiente
+    `ma`— y la recta horizontal `f = f_obj`. El punto de control cae en el cruce
+    de la tangente con esa recta y el otro extremo, simétrico: así `u` es LINEAL en
+    el parámetro y el empalme se evalúa directo. Devuelve `(ub, evaluar)` o `None`
+    si ya entra plano."""
+    if abs(ma) < 1e-9:
+        return None
+    up = ua + (f_obj - fa) / ma
+    ub = 2.0 * up - ua
+    if abs(ub - ua) < 1e-12:
+        return None
+
+    def evaluar(u):
+        t = (u - ua) / (ub - ua)
+        return (1.0 - t) ** 2 * fa + 2.0 * t * (1.0 - t) * f_obj + t * t * f_obj
+    return ub, evaluar
+
+
+def _perfil_tela(C, s, F, c):
+    """El perfil normalizado de la caída con sus dos empalmes: `(f, u_fin)`.
+
+    `f(u)` es la fracción de la caída hecha; `u_fin`, donde llega a 1 —la tela
+    aterrizó y manda lo de abajo—. El Suavizado `s` redondea la arista de la cara y
+    el Fundido `F` el pie, los dos en mm sobre la caída `C`."""
+    wt, wp = s / C, F / C
+    if wt + wp > 0.95:  # que los dos empalmes no se pisen
+        k = 0.95 / (wt + wp)
+        wt, wp = wt * k, wp * k
+    arista = pie = None
+    if wt > 0.0:
+        # De la cara (f = 0) a la curva en u = wt: se arma desde el lado de la curva.
+        fil = _filete_f(wt, _f_curva(wt, c), _df_curva(wt, c), 0.0)
+        if fil is not None and fil[0] < wt:
+            arista = (fil[0], wt, fil[1])
+    if wp > 0.0:
+        ua = 1.0 - wp
+        fil = _filete_f(ua, _f_curva(ua, c), _df_curva(ua, c), 1.0)
+        if fil is not None and fil[0] > ua:
+            pie = (ua, fil[0], fil[1])
+    u_fin = pie[1] if pie else 1.0
+
+    def f(u):
+        if arista and u < arista[1]:
+            return 0.0 if u <= arista[0] else arista[2](u)
+        if pie and u > pie[0]:
+            return 1.0 if u >= pie[1] else pie[2](u)
+        if u <= 0.0:
+            return 0.0
+        return min(1.0, _f_curva(u, c))
+    return f, u_fin
+
+
+def _tela_r(d, r_base, r_cara, C, s, F, perfil):
+    """Radio de la tela a distancia `d` del contorno (negativa adentro), o `None`.
+
+    Con caída (`C` > 0) la tela INTERPOLA entre el plano de la cara y la superficie
+    de abajo en ese mismo punto: `r = base + (cara − base)·(1 − f)`. Con f = 1 cae
+    justo sobre la base, así que no puede quedar el pliegue en V de la v0.37.0
+    —ahí bajaba recta con un alto global y cortaba a la banda—. Es el criterio del
+    hombro del sello: aterrizar, no cortar.
+
+    Con pared a plomo (`C` = 0): filete de radio `s` en la arista y una media caña
+    cóncava de radio `F` al pie de la pared."""
+    if C > 0.0:
+        f, u_fin = perfil
+        u = d / C
+        if u >= u_fin:
+            return None
+        return r_base + (r_cara - r_base) * (1.0 - f(u))
+    alto = r_cara - r_base
+    # El 1e-6: los cortes del borde salen de una bisección y caen a ±1 ulp del
+    # contorno; sin holgura, la mitad quedaba "afuera" y perdía la tela (el rombo
+    # medía 7,76 × 5,54 en vez de 8 × 6). El gemelo de la pared va a 1e-4.
+    if d <= 1e-6:
+        if d <= -s:
+            return r_cara
+        return r_cara - (s - math.sqrt(max(0.0, s * s - (d + s) ** 2)))
+    Fe = min(F, max(0.0, alto - s))  # la media caña no sube más que la pared
+    if d >= Fe:
+        return None
+    return r_base + Fe - math.sqrt(max(0.0, Fe * Fe - (Fe - d) ** 2))
+
+
+def _punzon(p, r_banda_p):
+    """Lo que el barrido necesita del punzón: `(angulos, por_seccion, r_top)`.
+
+    `angulos` son los pasos exactos sobre los vértices del rombo —si no, la punta
+    cae entre dos pasos y se recorta—. `por_seccion(th)` devuelve
+    `(r_de_y, cortes, estirar)`: `r_de_y(y, r_base)` es el radio de la tela (o
+    `None`); `cortes`, los 8 `y` que tienen que ser muestra exacta; `estirar(y0,
+    y1)`, el tramo de la sección con los cantos abiertos hacia el rombo (o `None`).
+    Los 8 cortes existen SIEMPRE, en todas las secciones: el puenteado cíclico
+    exige el mismo conteo de vértices. Donde no hacen falta se juntan en un punto y
+    los suelda el `remove_doubles` final.
+    """
+    contorno = contorno_top('ROMBO', p.pz_largo, p.pz_ancho, 0.0, p.pz_giro)
+    phi = p.pz_angulo
+    desp = p.pz_desplazamiento
+    r_top = r_banda_p(abs(phi)) + p.pz_empuje
+    a, b = p.pz_largo / 2.0, p.pz_ancho / 2.0
+    if p.tela_modo == 'TENSION':
+        # Lo que la tela tiene que bajar: el empuje más lo que se separan las puntas
+        # de una cara PLANA del aro curvo. Sólo da la escala de la caída.
+        alto = p.pz_empuje + max(a, b) ** 2 / (2.0 * r_top)
+        C = TENSION_CAIDA * p.tela_tension * alto
+        s = TENSION_SUAVIZADO * p.tela_tension * min(p.pz_largo, p.pz_ancho)
+    else:
+        C, s = p.tela_caida, p.tela_suavizado
+    F, curva = p.tela_fundido, p.tela_curva
+    s = min(s, 0.9 * a * b / math.hypot(a, b))  # el inradio: más filete y la cara desaparece
+    perfil = _perfil_tela(C, s, F, curva) if C > 0.0 else None
+    pie = C * perfil[1] if C > 0.0 else max(F, 2e-4)
+    lejos = max(a, b) * 2.0 + pie + 1.0
+    # Pasos exactos en los vértices y, alrededor de cada uno, una escala de pasos
+    # que se abre hasta el pie: ahí la tela es un cono chico alrededor de la punta,
+    # y con los pasos parejos del barrido (~0,3 mm) salía facetado y marcado vivo.
+    xs = sorted({round(x, 9) for x, _ in contorno})
+    escala = (0.02, 0.05, 0.09, 0.14, 0.2, 0.28, 0.38, 0.5, 0.65, 0.82) if pie > 0.05 else ()
+    angulos = [(phi + math.atan(x / r_top)) % (2.0 * math.pi)
+               for xv in xs for x in [xv] + [xv + sg * pie * e for e in escala for sg in (-1.0, 1.0)]]
+
+    # El estirón de los cantos: cada punto del borde del rombo tira del canto de la
+    # banda, que vuelve a su ancho en `L` mm con la misma Curva. Muestras del borde
+    # de la huella, una vez para todo el barrido.
+    L = C + F
+    x_min = min(q[0] for q in contorno)
+    x_max = max(q[0] for q in contorno)
+    tirones = []
+    if L > 1e-6:
+        n_t = min(160, max(24, int(6.0 * (x_max - x_min) / L)))
+        for i in range(n_t + 1):
+            x = x_min + (x_max - x_min) * i / n_t
+            rg = _rango_y(contorno, min(max(x, x_min + 1e-9), x_max - 1e-9))
+            if rg is not None:
+                tirones.append((x, rg[0] + desp, rg[1] + desp))
+    caida_plana = (lambda u: max(0.0, min(1.0, _f_curva(u, curva))))
+
+    def por_seccion(th):
+        u = (th - phi + math.pi) % (2.0 * math.pi) - math.pi
+        if abs(u) > 1.30:  # el mismo tope que el sello
+            return None, [desp] * 8, None
+        xp = r_top * math.tan(u)
+        r_cara = r_top / math.cos(u)
+
+        def g(y):
+            return _dist_contorno(contorno, xp, y)
+
+        # La distancia a un convexo es convexa: ternaria para el mínimo y bisección
+        # hacia cada lado para cada objetivo.
+        lo, hi = -lejos, lejos
+        for _ in range(60):
+            m1, m2 = lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0
+            if g(m1) < g(m2):
+                hi = m2
+            else:
+                lo = m1
+        y_min = (lo + hi) / 2.0
+        g_min = g(y_min)
+
+        def cruce(objetivo, lado):
+            if g_min >= objetivo:
+                return y_min
+            dentro, fuera = y_min, y_min + lado * lejos
+            for _ in range(48):
+                med = (dentro + fuera) / 2.0
+                if g(med) < objetivo:
+                    dentro = med
+                else:
+                    fuera = med
+            return (dentro + fuera) / 2.0
+
+        # Por lado: arranque del suavizado, borde, gemelo de la pared y pie. Pasada
+        # la punta del rombo los tres primeros no existen; en vez de juntarlos en un
+        # punto —12 muestras tiradas y el cono de la tela en 2 facetas— se reparten
+        # hacia el pie, entrando de a poco para que no salten de una sección a otra.
+        def corte(o, lado, lam):
+            if g_min < o:
+                return cruce(o, lado)
+            y_pie = cruce(pie, lado)
+            entra = min(1.0, (g_min - o) / max(1e-9, 0.25 * pie))
+            return y_min + (y_pie - y_min) * lam * entra
+        objetivos = ((-s, 0.2), (0.0, 0.45), (1e-4, 0.7), (pie, 1.0))
+        cortes = [corte(o, -1.0, lam) + desp for o, lam in reversed(objetivos)] + \
+                 [corte(o, 1.0, lam) + desp for o, lam in objetivos]
+        borde = (cruce(0.0, -1.0) + desp, cruce(0.0, 1.0) + desp) if g_min < 0.0 else None
+
+        def r_de_y(y, r_base):
+            return _tela_r(_dist_contorno(contorno, xp, y - desp), r_base, r_cara, C, s, F, perfil)
+
+        def estirar(y0, y1):
+            """`(e0, e1, borde)`: el tramo con los cantos tirados por el rombo (nunca
+            más angosto que `y0, y1`) y la huella cruda, para el codo suave."""
+            e0, e1 = y0, y1
+            for x, t0, t1 in tirones:
+                q = 1.0 - caida_plana(abs(xp - x) / L)
+                if q > 0.0:
+                    e0 = min(e0, y0 + (t0 - y0) * q) if t0 < y0 else e0
+                    e1 = max(e1, y1 + (t1 - y1) * q) if t1 > y1 else e1
+            return e0, e1, borde
+
+        return r_de_y, cortes, estirar
+
+    return angulos, por_seccion, r_top
+
+
+def _muestras_fijas(cortes, n):
+    """`n` alturas sobre cualquier cantidad de `cortes` ordenados, con cupo FIJO por tramo.
+
+    Es `_muestras_y` para el punzón, que suma cortes que se mueven de sección en
+    sección. Con cupo fijo, el k-ésimo corte cae siempre en el mismo índice de
+    vértice: dos cortes sólo cambian de orden cuando coinciden, así que el
+    puenteado no salta (ver los dientes de sierra en `_muestras_y`)."""
+    tramos = len(cortes) - 1
+    libres = n - len(cortes)
+    cupos = [libres // tramos + (1 if i < libres % tramos else 0) for i in range(tramos)]
+    ys = [cortes[0]]
+    for (a, b), c in zip(zip(cortes, cortes[1:]), cupos):
+        ys.extend(a + (b - a) * i / (c + 1) for i in range(1, c + 1))
+        ys.append(b)
+    return ys
+
+
 def _muestras_y(cortes, n):
     """`n` alturas que SIEMPRE incluyen los `cortes`, los quiebres de la sección.
 
@@ -369,8 +643,9 @@ def _muestras_y(cortes, n):
 
 def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
              huella=None, r_placa=None, cabeza='PLANA', crown=None,
-             abombado=1.0, bisel=0.6, confort=0.25):
-    """Contorno cerrado de la sección, en (y, radio). Siempre devuelve 2*n_y puntos.
+             abombado=1.0, bisel=0.6, confort=0.25, tela=None):
+    """Contorno cerrado de la sección, en (y, radio). Siempre devuelve 2*n_y puntos
+    (más los del punzón si hay `tela`: `(r_de_y, cortes, pared_hueco, plomo)`, ver `_punzon`).
 
     El conteo tiene que ser el mismo en todas las secciones o el puenteado
     cíclico no cierra.
@@ -462,7 +737,7 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
             s_m = max(borde, t)
         mitades.append((w, m, t, s_m, math.sqrt(max(0.0, 1.0 - t * t))))
 
-    def lomo(y):
+    def _lomo_base(y):
         i = 0 if y >= eje else 1
         w, m, t, s_m, arco = mitades[i]
         v = min(1.0, abs(y - eje) / w)
@@ -494,6 +769,20 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
             return max(r, r_placa - marco + min(marco, d))
         return r
 
+    plomo = 0.0
+    if tela is None:
+        lomo = _lomo_base
+    else:
+        r_de_y, cortes_tela, pared_hueco, plomo = tela
+        cortes_tela = [min(max(c, y0), y1) for c in cortes_tela]
+
+        def lomo(y):
+            # El punzón empuja: la tela es otra superficie en el max del radio. El
+            # fundido con lo de abajo ya viene en su perfil (ver `_tela_r`).
+            r = _lomo_base(y)
+            rt = r_de_y(y, r)
+            return r if rt is None else max(rt, r)
+
     n_lado = max(3, n_y // 2)
     n_hueco = max(2, n_y // 3)
     if relieve:
@@ -503,7 +792,13 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
     else:
         cortes = (y0, eje - mitades[1][3] * mitades[1][0], q0, q1,
                   eje + mitades[0][3] * mitades[0][0], y1)
-    ys = _muestras_y(cortes, 2 * n_y - n_hueco - 2 * n_lado)
+    if tela is None:
+        ys = _muestras_y(cortes, 2 * n_y - n_hueco - 2 * n_lado)
+    else:
+        # Los cortes del cuerpo y los de la tela, juntos y con cupo fijo por tramo
+        # (ver `_muestras_fijas`). Los 8 de la tela y 24 muestras más: la arista, la
+        # caída y el pie necesitan puntos propios.
+        ys = _muestras_fijas(sorted(list(cortes) + cortes_tela), 2 * n_y - n_hueco - 2 * n_lado + 32)
     if relieve:
         # Dos muestras pegadas por AFUERA del borde de la huella: sin ellas el salto
         # de la placa al cuerpo se reparte sobre el primer tramo libre —casi un
@@ -526,15 +821,46 @@ def _seccion(perfil, r_int, y0, y1, r_ext, n_y, w_base, marco=0.0, mezcla=1.0,
         r_borde = lomo(y_ext)
         ancho = abs(y_ext - centro) - w_b
         pasos = range(n_lado, 0, -1) if hacia_arriba else range(1, n_lado + 1)
-        return [(centro + signo * (w_b + ancho * math.cos(f)),
-                 r_borde - (r_borde - r_int) * math.sin(f))
-                for f in (i / n_lado * math.pi / 2.0 for i in pasos)]
+        if plomo <= 0.0:
+            return [(centro + signo * (w_b + ancho * math.cos(f)),
+                     r_borde - (r_borde - r_int) * math.sin(f))
+                    for f in (i / n_lado * math.pi / 2.0 for i in pasos)]
+        # Punzón ancho: el costado baja a plomo lo que mide el espesor del rombo y
+        # recién ahí la elipse lo lleva al ancho de la banda. La elipse arranca
+        # vertical, así que el empalme no hace arista; el agujero no se ensancha.
+        alto = r_borde - r_int
+        pl = min(plomo, 0.9 * alto)
+        q = pl / alto  # fracción de las muestras para el tramo recto
+        pts = []
+        for i in pasos:
+            v = i / n_lado
+            if v <= q:
+                pts.append((centro + signo * (w_b + ancho), r_borde - alto * v))
+            else:
+                f = (v - q) / (1.0 - q) * math.pi / 2.0
+                pts.append((centro + signo * (w_b + ancho * math.cos(f)),
+                            r_borde - pl - (alto - pl) * math.sin(f)))
+        return pts
 
     pts = flanco(y0, True) + [(y, lomo(y)) for y in ys] + flanco(y1, False)
-    for i in range(1, n_hueco + 1):  # el agujero, de vuelta y sin repetir los bordes
-        y = centro + w_b - 2.0 * w_b * i / (n_hueco + 1)
+
+    def agujero(y):
         u = abs(y - centro) / max(1e-9, w_b)
-        pts.append((y, r_int + confort * (1.0 - math.sqrt(max(0.0, 1.0 - u * u)))))
+        return r_int + confort * (1.0 - math.sqrt(max(0.0, 1.0 - u * u)))
+
+    if tela is None or pared_hueco is None:
+        for i in range(1, n_hueco + 1):  # el agujero, de vuelta y sin repetir los bordes
+            y = centro + w_b - 2.0 * w_b * i / (n_hueco + 1)
+            pts.append((y, agujero(y)))
+        return pts
+    # Hueco: el interior sigue la marca con la pared a espesor `pared_hueco`, como
+    # una chapa repujada desde adentro. Con los cortes de la tela como muestras
+    # exactas, igual que afuera; sin los dos extremos, que son los del flanco.
+    a0, a1 = centro - w_b, centro + w_b
+    hy = _muestras_fijas(sorted([a0, a1] + [min(max(c, a0), a1) for c in cortes_tela]), 28)
+    for y in reversed(hy[1:-1]):
+        rt = r_de_y(y, _lomo_base(y))
+        pts.append((y, agujero(y) if rt is None else max(agujero(y), rt - pared_hueco)))
     return pts
 
 
@@ -617,15 +943,24 @@ def construir(p):
             lados[s] = (lim, a_t, r0, -b0, b1)
         con_top = min(lados[1][0], lados[-1][0]) > 1e-3
 
-    angs = [2.0 * math.pi * i / n for i in range(n)]
+    pz = _punzon(p, r_banda_p) if p.punzon else None
+    extras = []
     if con_top:
+        extras += [lados[1][0], 2.0 * math.pi - lados[-1][0]]
+    if pz is not None:
+        extras += pz[0]  # los vértices del rombo, por la misma razón
+
+    angs = [2.0 * math.pi * i / n for i in range(n)]
+    if extras:
         # Los pasos van parejos, salvo los dos del borde del sello, que se meten
         # exactos: si el barrido cae 1° antes, el sello sale medio milímetro
         # corto y "14 mm de largo" deja de ser verdad.
         tol = math.pi / n * 0.25
-        for extra in (lados[1][0], 2.0 * math.pi - lados[-1][0]):
+        fijos = set()  # pasos parejos ya reemplazados: el siguiente extra no los pisa
+        for extra in extras:
             j = min(range(len(angs)), key=lambda i: abs(angs[i] - extra))
-            if abs(angs[j] - extra) < tol:
+            if abs(angs[j] - extra) < tol and j < n and j not in fijos:
+                fijos.add(j)
                 # Reemplaza, no saltea. Saltear parecía suficiente —el paso
                 # vecino está a menos de un cuarto de grado— pero ese vecino
                 # puede caer del lado de AFUERA del sello, y entonces la sección
@@ -721,10 +1056,36 @@ def construir(p):
         # sello antes de afinarse hacia la banda. En 0 la cabeza es un cono y el
         # aro no llega a cubrir el borde de la forma; en 1 baja a plomo.
         base_y = w_b + ((y1 - y0) / 2.0 - w_b) * p.pared
+        tela = None
+        if pz is not None:
+            r_de_y, cortes, estirar = pz[1](th)
+            if estirar is not None:
+                # La forma manda: el rombo abre los cantos de la banda hasta sus
+                # esquinas, y el estirón se reparte a lo largo del aro con la caída
+                # y la Curva (ver `_punzon`). El codo con la banda, suave como el
+                # del sello o con el Fundido si es más grande.
+                e0, e1, borde = estirar(y0, y1)
+                # El codo suave del sello va sobre la huella CRUDA, que se acerca a la
+                # banda desde adentro. Sobre el estirón no: ése nunca baja de la banda,
+                # y el smooth-max ensanchaba 0,09 mm toda sección al alcance del punzón
+                # —con un escalón (una costura) a ±74°, donde se acaba el alcance—.
+                k = min(SUAVIZADO_PLANTA, w_b)
+                b0 = -_maximo_suave(-borde[0], -y0, k) if borde else y0
+                b1 = _maximo_suave(borde[1], y1, k) if borde else y1
+                n0, n1 = min(e0, b0), max(e1, b1)
+                estiron = max(y0 - n0, n1 - y1)
+                y0, y1 = n0, n1
+                # Y el costado baja a plomo el espesor del rombo (ver `flanco`),
+                # entrando de a poco con el estirón para no saltar entre secciones.
+                plomo = p.pz_alto * min(1.0, estiron / 0.3)
+            else:
+                plomo = 0.0
+            tela = (r_de_y or (lambda y, r: None), cortes,
+                    p.grosor if p.tela_interior == 'HUECO' else None, plomo)
         sec = _seccion(p.perfil, r_int, y0, y1, r_max, n_y, base_y, marco, mezcla,
                        huella, r_placa if r_placa is not None else
                        (r_max if huella else None), p.cabeza, r_banda_p(a) - r_int,
-                       p.abombado, p.bisel, p.confort)
+                       p.abombado, p.bisel, p.confort, tela)
         s, c = math.sin(th), math.cos(th)
         anillos.append([bm.verts.new((r * s, y, r * c)) for y, r in sec])
 
@@ -902,6 +1263,78 @@ class SIRO_PG_ring(bpy.types.PropertyGroup):
     refuerzo: bpy.props.FloatProperty(
         name="Refuerzo", description="Grosor extra en la mitad de arriba del aro, que se desvanece hacia el fondo. `Grosor` sigue siendo la banda de abajo",
         default=1.0, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    # Punzón bajo tela (v0.37.0): ver `_punzon`
+    punzon: bpy.props.BoolProperty(
+        name="Punzón",
+        description="Un rombo bajo la cara de afuera que empuja el anillo como si fuera una tela "
+                    "elástica: marca su forma y, si es más ancho que la banda, la estira. Se suma al sello",
+        default=False, update=_reconstruir,
+    )
+    pz_largo: bpy.props.FloatProperty(
+        name="Largo", description="Diagonal del rombo a lo largo del anillo",
+        default=8.0, min=0.5, unit='LENGTH', update=_reconstruir,
+    )
+    pz_ancho: bpy.props.FloatProperty(
+        name="Ancho", description="Diagonal del rombo a lo largo del dedo",
+        default=6.0, min=0.5, unit='LENGTH', update=_reconstruir,
+    )
+    pz_alto: bpy.props.FloatProperty(
+        name="Espesor", description="Grosor del rombo. Se nota en los costados cuando es más "
+                                    "ancho que la banda: cuanto más grueso, más a plomo bajan",
+        default=1.5, min=0.1, unit='LENGTH', update=_reconstruir,
+    )
+    pz_angulo: bpy.props.FloatProperty(
+        name="Ángulo", description="Dónde va el rombo alrededor del anillo. 0 = arriba",
+        default=0.0, min=-math.pi, max=math.pi, subtype='ANGLE', update=_reconstruir,
+    )
+    pz_desplazamiento: bpy.props.FloatProperty(
+        name="Corrido", description="Corre el rombo a lo largo del dedo",
+        default=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    pz_empuje: bpy.props.FloatProperty(
+        name="Empuje", description="Cuánto sale la cara del rombo por encima de la banda, en su centro",
+        default=1.0, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    pz_giro: bpy.props.FloatProperty(
+        name="Giro", description="Gira el rombo sobre la cara del anillo",
+        default=0.0, min=-math.pi, max=math.pi, subtype='ANGLE', update=_reconstruir,
+    )
+    tela_modo: bpy.props.EnumProperty(
+        name="Tela", description="Cómo se controla lo nítido o suave de la marca",
+        items=(('CAIDA', "Caída + Suavizado", "Dos perillas: cuánto se abre la tela y cuánto se redondea"),
+               ('TENSION', "Tensión", "Una sola perilla: 0 es nítido, 1 es una tela floja")),
+        default='CAIDA', update=_reconstruir,
+    )
+    tela_caida: bpy.props.FloatProperty(
+        name="Caída", description="Cuánto se abre la tela desde el borde del rombo hasta la banda. "
+                                  "En 0 la pared baja a plomo",
+        default=0.0, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    tela_suavizado: bpy.props.FloatProperty(
+        name="Suavizado", description="Radio que redondea la arista de la marca y su pie. En 0, canto vivo",
+        default=0.0, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    tela_curva: bpy.props.FloatProperty(
+        name="Curva", description="Forma de la caída entre el rombo y la banda: −1 cintura (se mete "
+                                  "y aterriza tangente, se difumina), 0 recta, +1 abombada (cojín)",
+        default=-0.5, min=-1.0, max=1.0, update=_reconstruir,
+    )
+    tela_fundido: bpy.props.FloatProperty(
+        name="Fundido", description="Radio del encuentro de la tela con la banda: cuánto se suaviza el pie. "
+                                    "Aparte del Suavizado, que redondea la arista del rombo",
+        default=0.5, min=0.0, unit='LENGTH', update=_reconstruir,
+    )
+    tela_tension: bpy.props.FloatProperty(
+        name="Tensión", description="0 = nítido (pared a plomo, aristas vivas); 1 = tela floja, ancha y redondeada",
+        default=0.0, min=0.0, max=1.0, subtype='FACTOR', update=_reconstruir,
+    )
+    tela_interior: bpy.props.EnumProperty(
+        name="Interior", description="Qué pasa con el hueco del dedo bajo el punzón",
+        items=(('REDONDO', "Siempre redondo", "El rombo sólo marca por fuera"),
+               ('HUECO', "Hueco", "El interior también sigue la marca, con la pared a espesor "
+                                  "`Grosor`: repujado desde adentro, la pieza pesa menos")),
+        default='REDONDO', update=_reconstruir,
     )
     aviso_huella: bpy.props.BoolProperty(
         name="Huella partida", default=False, options={'HIDDEN'},

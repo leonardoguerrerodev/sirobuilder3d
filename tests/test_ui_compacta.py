@@ -29,7 +29,7 @@ TOPES = {  # revisión de UX v0.36.0 (6-dic-2026): lo medido + ~20 px
     "Nada seleccionado": 160,
     "Pieza común": 340,
     "Cortar por forma abierto": 430,
-    "Anillo con sello": 690,
+    "Anillo con sello": 716,  # v0.37.0: +26 de la fila «Punzón» (cerrado, interruptor en la cabecera)
     "Texto recto": 540,
     "Texto en el borde de una pieza": 600,
     "Texto en la banda del anillo": 560,

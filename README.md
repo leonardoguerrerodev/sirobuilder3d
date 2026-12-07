@@ -29,6 +29,7 @@ blender -b --factory-startup -P tests/test_regla.py
 blender -b --factory-startup -P tests/test_restar_material.py
 blender -b --factory-startup -P tests/test_relieve_bordes.py
 blender -b --factory-startup -P tests/test_forma_imagen.py
+blender -b --factory-startup -P tests/test_punzon.py         # punzón bajo tela; compara los anillos SIN punzón contra tests/datos/punzon_base.json
 blender -b --factory-startup -P tests/test_reparar.py          # necesita tests/datos/mallas_leo.blend (no está en git)
 ```
 
@@ -339,6 +340,12 @@ blender -b --factory-startup -P tests/test_reparar.py          # necesita tests/
   - **Texto vivo:** sin subpanel. Relieve│Grabado y Profundidad van junto al botón de confirmar. La fuente es un botón con su nombre (lupa) más 📁. Alto y Espaciado en una fila. «Pieza» pasa a llamarse «Sobre». Lado y Girar van en «Más opciones».
   - **Cortar por forma:** «Dibujar forma ▾» empieza a dibujar al elegir, y «Conservar» aparece solo con Recortar. **Malla:** grilla de 3 columnas, con Agrupar/Desagrupar en un botón.
   - Alto medido: texto en el borde de 712 a 576 px, pieza común de 370 a 320. Los topes de `test_ui_compacta` se bajaron a lo nuevo.
+- 🧪 **v0.37.0 → v0.37.1 — Punzón bajo tela (6-dic-2026).** Un rombo-prisma acostado bajo la cara de afuera que empuja el anillo como una tela elástica: marca su forma y, si es más ancho que la banda, abre los cantos hasta sus esquinas. Se suma a cualquier anillo, con o sin sello. Subpanel «Punzón» con interruptor en la cabecera.
+  - **Rombo:** Largo, Ancho y Espesor (tramo a plomo del costado cuando es más ancho que la banda). **Posición:** Ángulo alrededor del aro, Corrido a lo largo del dedo, Empuje sobre la banda y Giro.
+  - **Tela**, con dos modos a prueba: «Caída + Suavizado» y «Tensión» (una perilla; calibración en `TENSION_CAIDA`/`TENSION_SUAVIZADO`). En los dos: **Curva** (−1 cintura que aterriza tangente · 0 recta · +1 abombada) y **Fundido** (radio del pie). **Interior**, dos modos a prueba: «Siempre redondo» y «Hueco» (repujado a espesor `Grosor`).
+  - **Cómo:** la tela es otra superficie en el `max` del radio exterior, igual que la placa del sello. Sigue siendo un solo barrido sin boolean (`ring._punzon`, `_perfil_tela`, `_tela_r`, `_muestras_fijas`). La tela interpola entre el plano de la cara y la superficie de abajo, así que aterriza sobre ella sin cortarla.
+  - Sin punzón, los anillos salen idénticos byte a byte a la v0.36.0. Reconstruir con punzón cuesta ~190 ms en Detalle Medio. El tope «Anillo con sello» de `test_ui_compacta` pasó de 690 a 716 px por la fila nueva.
+  - Cubre en parte el top **Facetado** pendiente (abajo).
 - ⬜ Pendiente (pedido de Leo, 3-dic-2026): top **Facetado** (rombo/cuadrado empujado desde adentro; código en `menu_circular_ring_out_limit.md`, con un bug ya identificado en `_seccion_facetada`), ∅ y talla medidos en anillos aplicados, «Listo para fundir» (espesor mínimo de pared en rojo), fuentes favoritas del texto, repetir el último trazo del corte por forma, vaciado con pared de X mm, compensar la contracción de fundición, exportar STL para imprimir/fundir con chequeo previo. Descartados por Leo: talla US/EU, cotización, bebederos.
 - ⬜ Fase 4 (nice to have): vaciar/cascarón (FDM), texto 3D de un clic.
 

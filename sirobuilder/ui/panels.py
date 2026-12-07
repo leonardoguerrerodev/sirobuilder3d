@@ -528,6 +528,36 @@ class SIRO_PT_edit_cabeza(_SiroSub, bpy.types.Panel):
         c.prop(p, "cintura")
 
 
+class SIRO_PT_edit_punzon(_SiroSub, bpy.types.Panel):
+    bl_label = "Punzón"
+    bl_options = {'DEFAULT_CLOSED'}
+    tipo = 'ANILLO'
+
+    def draw_header(self, context):
+        # El interruptor en la cabecera: apagado, el subpanel es una sola fila.
+        self.layout.prop(context.active_object.siro_ring, "punzon", text="")
+
+    def draw(self, context):
+        p = context.active_object.siro_ring
+        col = self._col()
+        col.active = p.punzon
+        _par(col, p, "pz_largo", "pz_ancho")
+        col.prop(p, "pz_alto")
+        _par(col, p, "pz_angulo", "pz_desplazamiento")
+        _par(col, p, "pz_empuje", "pz_giro")
+        fila = col.row(align=True)
+        fila.use_property_split = False
+        fila.prop(p, "tela_modo", expand=True)
+        if p.tela_modo == 'CAIDA':
+            _par(col, p, "tela_caida", "tela_suavizado")
+        else:
+            col.prop(p, "tela_tension")
+        _par(col, p, "tela_curva", "tela_fundido")
+        fila = col.row(align=True)
+        fila.use_property_split = False
+        fila.prop(p, "tela_interior", expand=True)
+
+
 def _contorno_texto(col, obj, p):
     """Contorno con lo que es («Exterior 1/2», «Agujero 2/2») y el botón de releer"""
     corto = texto._info.get(obj.name, {}).get("corto") or "Contorno"

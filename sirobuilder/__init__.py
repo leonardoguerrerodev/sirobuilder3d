@@ -80,6 +80,7 @@ _classes = (
     panels.SIRO_PT_edit,
     panels.SIRO_PT_edit_talla,
     panels.SIRO_PT_edit_cabeza,
+    panels.SIRO_PT_edit_punzon,
     panels.SIRO_PT_edit_mapa,
     panels.SIRO_PT_edit_gema,
     panels.SIRO_PT_edit_engaste,
