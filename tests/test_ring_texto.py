@@ -225,6 +225,7 @@ def main():
     gema_ajustes()
     reparar_y_detalle()
     ahusado()
+    fundido()
     formas_redondas()
     gema_hundida()
 
@@ -535,11 +536,49 @@ def reparar_y_detalle():
     check("cancelar deja la malla como estaba", not e.modifiers and len(e.data.polygons) == len(e.data.polygons))
 
 
+def ajustar(modo, lado, aplicar=True, **perillas):
+    bpy.ops.siro.forma(modo=modo)
+    o = bpy.context.active_object
+    o.siro_forma_lado = lado
+    for k, v in perillas.items():
+        setattr(o, k, v)
+    if aplicar:
+        bpy.ops.siro.forma_aplicar()
+    return o
+
+
+def fundido():
+    print("Fundir")
+    bpy.ops.mesh.primitive_cube_add(size=10.0, location=(90.0, 0.0, 0.0))
+    c = bpy.context.active_object
+    ajustar('FUNDIR', 'NEG_Z', siro_forma_radio=2.0, aplicar=False)
+    medio = lambda z: max(abs(v.co.x) for v in c.data.vertices if abs(v.co.z - z) < 1e-4)
+    check("el pie se ensancha el radio, con la esquina en inglete",
+          abs(medio(-5.0) - 7.0) < 1e-4 and abs(max(abs(v.co.y) for v in c.data.vertices) - 7.0) < 1e-4,
+          f"{medio(-5.0):.4f}")
+    check("a la altura del radio y arriba no cambia", abs(medio(-3.0) - 5.0) < 1e-4 and abs(medio(5.0) - 5.0) < 1e-4)
+    check("sigue cerrada y suma volumen", abiertas(c) == 0 and volumen(c) > 1000.0, f"{volumen(c):.2f}")
+    c.siro_forma_radio = 1.0
+    check("cada cambio parte de la original", abs(medio(-5.0) - 6.0) < 1e-4, f"{medio(-5.0):.4f}")
+    c.siro_forma_lado = 'POS_X'
+    alto = max(v.co.z for v in c.data.vertices if v.co.x > 5.0 - 1e-4)
+    check("en +X se ensancha la cara de ese lado", abs(alto - 6.0) < 1e-4, f"{alto:.4f}")
+    bpy.ops.siro.forma_cancelar()
+    check("cancelar devuelve el cubo", len(c.data.vertices) == 8 and abs(volumen(c) - 1000.0) < 1e-3
+          and c.siro_forma_modo == 'NO' and c.siro_forma_orig is None)
+    ajustar('FUNDIR', 'NEG_Z', siro_forma_radio=1.0, aplicar=False)
+    c.data.vertices[0].co.x += 3.0  # otra herramienta toca la malla a mitad del ajuste
+    tocada = [tuple(v.co) for v in c.data.vertices]
+    c.siro_forma_radio = 2.0
+    check("si otra cosa tocó la malla, no se pisa", tocada == [tuple(v.co) for v in c.data.vertices]
+          and c.siro_forma_modo == 'NO')
+
+
 def ahusado():
     print("Ahusar")
     bpy.ops.mesh.primitive_cube_add(size=10.0, location=(30.0, 0.0, 0.0))
     c = bpy.context.active_object
-    bpy.ops.siro.ahusar(punta=0.5)
+    ajustar('AHUSAR', 'POS_Z', siro_forma_punta=0.5)
     arriba = [v.co for v in c.data.vertices if v.co.z > 4.9]
     abajo = [v.co for v in c.data.vertices if v.co.z < -4.9]
     check("arriba queda igual", all(abs(abs(v.x) - 5.0) < 1e-5 and abs(abs(v.y) - 5.0) < 1e-5 for v in arriba))
@@ -550,7 +589,7 @@ def ahusado():
     bpy.ops.mesh.primitive_cylinder_add(radius=5.0, depth=10.0, location=(50.0, 0.0, 0.0))
     cil = bpy.context.active_object
     cil.modifiers.new("cortes", 'SUBSURF').subdivision_type = 'SIMPLE'
-    bpy.ops.siro.ahusar(punta=0.5)
+    ajustar('AHUSAR', 'POS_Z', siro_forma_punta=0.5)
     medio = [v.co for v in cil.data.vertices if abs(v.co.z) < 1e-4]
     check("a media altura queda en 3/4", medio and all(abs(math.hypot(v.x, v.y) - 3.75) < 0.05 for v in medio),
           f"{len(medio)} vértices a media altura")
@@ -561,7 +600,7 @@ def ahusado():
         bpy.ops.mesh.primitive_cube_add(size=10.0, location=(70.0, 0.0, 0.0), rotation=(math.radians(90), 0, 0))
         g = bpy.context.active_object
         bpy.context.scene.transform_orientation_slots[0].type = 'LOCAL' if local else 'GLOBAL'
-        bpy.ops.siro.ahusar(lado=lado, punta=0.5)
+        ajustar('AHUSAR', lado, siro_forma_punta=0.5)
         bpy.context.scene.transform_orientation_slots[0].type = 'GLOBAL'
         return [g.matrix_world @ v.co for v in g.data.vertices]
 

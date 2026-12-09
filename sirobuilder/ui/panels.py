@@ -15,7 +15,7 @@ import math
 
 import bpy
 
-from ..operators import cut, depthmap_relief, extrude_down, gema, group, ring, simplify, select_mark, snap_dock, texto, vivo, weight
+from ..operators import cut, depthmap_relief, extrude_down, forma, gema, group, ring, simplify, select_mark, snap_dock, texto, vivo, weight
 from . import iconos, overlay, transformar
 
 
@@ -47,6 +47,7 @@ class SIRO_OT_flechas_locales(bpy.types.Operator):
         # todo objeto, y Blender la guarda con el .blend
         slot = context.scene.transform_orientation_slots[0]
         slot.type = 'GLOBAL' if slot.type == 'LOCAL' else 'LOCAL'
+        forma.rehacer(context.active_object, context)  # un ajuste en curso cambia de ejes
         return {'FINISHED'}
 
 
@@ -915,8 +916,27 @@ class SIRO_PT_mesh(_SiroSection, bpy.types.Panel):
         fila.operator("siro.separar", text="Separar", icon='MOD_EXPLODE')
 
         obj = context.active_object
-        fila = layout.row(align=True)
-        _boton(fila, "siro.ahusar", text="Ahusar", icon='MESH_CONE')
+        modo = obj.siro_forma_modo
+        fila = col.row(align=True)
+        for ident, texto_boton, icono in (('AHUSAR', "Ahusar", 'MESH_CONE'), ('FUNDIR', "Fundir", 'SPHERECURVE')):
+            fila.operator("siro.forma", text=texto_boton, icon=icono, depress=modo == ident).modo = ident
+
+        if modo != 'NO' and obj.mode == 'OBJECT':
+            caja = layout.box()
+            ejes = " (ejes de la pieza)" if forma.ejes_de_la_pieza(context) else ""
+            caja.label(text=("Queda igual" if modo == 'AHUSAR' else "Se funde") + ejes + ":")
+            caja.row(align=True).prop(obj, "siro_forma_lado", expand=True)
+            if modo == 'AHUSAR':
+                caja.prop(obj, "siro_forma_punta", text="Punta ×", slider=True)
+            else:
+                caja.prop(obj, "siro_forma_radio", text="Radio")
+            fila = caja.row(align=True)
+            fila.scale_y = BOTON
+            _aceptar(fila, "siro.forma_aplicar", text="Aplicar")
+            _cancelar(fila, "siro.forma_cancelar", text="Cancelar")
+            return
+
+        fila = layout.row()
         fila.prop(obj, "siro_detalle", text="Detalle ×", slider=True)
         if simplify.detalle_pendiente(obj):
             # solo lectura: las caras de la malla y de la que se ve (evaluada)
@@ -991,6 +1011,18 @@ def _register_props():
     bpy.types.Scene.siro_lados = bpy.props.IntProperty(
         name="Lados", description="Resolución con que nacen esfera, cilindro, cono y toro (Blender trae 32)",
         default=128, min=8, soft_max=512)
+    ajustar = lambda obj, context: forma.rehacer(obj, context)
+    bpy.types.Object.siro_forma_modo = bpy.props.EnumProperty(items=forma.MODOS, default='NO')
+    bpy.types.Object.siro_forma_lado = bpy.props.EnumProperty(name="Lado", items=forma.LADOS, default='POS_Z',
+                                                             update=ajustar)
+    bpy.types.Object.siro_forma_punta = bpy.props.FloatProperty(
+        name="Punta ×", description="Tamaño del lado opuesto (1 = igual, menos achica, más agranda)",
+        default=0.7, min=0.01, soft_max=2.0, update=ajustar)
+    bpy.types.Object.siro_forma_radio = bpy.props.FloatProperty(
+        name="Radio", description="Cuánto se ensancha y hasta qué altura. Más que la mitad del trazo lo empasta",
+        default=0.5, min=0.0, soft_max=5.0, step=5, unit='LENGTH', update=ajustar)
+    bpy.types.Object.siro_forma_orig = bpy.props.PointerProperty(type=bpy.types.Mesh)
+    bpy.types.Object.siro_forma_firma = bpy.props.StringProperty()
     bpy.types.Object.siro_detalle = bpy.props.FloatProperty(
         name="Detalle", description="×0,5 deja la mitad de las caras, ×4 las cuadruplica. Se ve en vivo; "
                                     "la malla cambia recién al Aplicar",
@@ -1065,6 +1097,7 @@ def _unregister_props():
                  "siro_dm_domo", "siro_dm_contraste", "siro_dm_tolerancia", "siro_dm_invertir"):
         if hasattr(bpy.types.Scene, prop):
             delattr(bpy.types.Scene, prop)
-    for prop in ("siro_ring", "siro_texto", "siro_gema", "siro_detalle", "siro_pos", "siro_rot", "siro_med"):
+    for prop in ("siro_ring", "siro_texto", "siro_gema", "siro_detalle", "siro_forma_modo", "siro_forma_lado", "siro_forma_punta",
+                 "siro_forma_radio", "siro_forma_orig", "siro_forma_firma", "siro_pos", "siro_rot", "siro_med"):
         if hasattr(bpy.types.Object, prop):
             delattr(bpy.types.Object, prop)

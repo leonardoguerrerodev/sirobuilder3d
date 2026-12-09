@@ -1,7 +1,7 @@
 import bpy
 
 from .operators import (
-    ahusar,
+    forma,
     align_base,
     boolean_ops,
     cut,
@@ -67,7 +67,9 @@ _classes = (
     panels.SIRO_OT_flechas_locales,
     panels.SIRO_OT_vista_realista,
     panels.SIRO_OT_primitiva,
-    ahusar.SIRO_OT_ahusar,
+    forma.SIRO_OT_forma,
+    forma.SIRO_OT_forma_aplicar,
+    forma.SIRO_OT_forma_cancelar,
     simplify.SIRO_OT_detalle_aplicar,
     simplify.SIRO_OT_detalle_cancelar,
     pie.SIRO_AddonPrefs,

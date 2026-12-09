@@ -247,6 +247,10 @@ def main():
         bpy.context.scene.siro_cut_modo = 'FORMA'
         medir("Cortar por forma abierto", con_tope, abrir={"SIRO_PT_cut"})
         bpy.context.scene.siro_cut_modo = 'PLANO'
+        for modo in ('AHUSAR', 'FUNDIR'):  # el panel Malla con un ajuste abierto
+            bpy.ops.siro.forma(modo=modo)
+            medir(f"Malla: {modo.lower()} en curso", con_tope, abrir={"SIRO_PT_mesh"})
+            bpy.ops.siro.forma_cancelar()
         sel()
         bpy.ops.siro.ring_add()
         anillo = bpy.context.active_object
