@@ -30,7 +30,7 @@ ACCIONES = (
     ('AGRUPAR', "Agrupar", 'GROUP', "siro.group", {}),
     ('DESAGRUPAR', "Desagrupar", 'LIBRARY_DATA_BROKEN', "siro.ungroup", {}),
     ('AHUSAR', "Ahusar (embudo)", 'MESH_CONE', "siro.ahusar", {}),
-    ('REPARAR', "Reparar malla", 'MODIFIER_ON', "siro.repair", {}),
+    ('REPARAR', "Reparar malla A", 'MODIFIER_ON', "siro.repair", {}),
     ('SIMPLIFICAR', "Simplificar", 'MOD_DECIM', "siro.simplify", {}),
     ('ANILLO', "Nuevo anillo", 'MESH_TORUS', "siro.ring_add", {}),
     ('TEXTO', "Nuevo texto", 'FONT_DATA', "siro.texto_add", {}),
@@ -43,6 +43,8 @@ ACCIONES = (
     ('MEDIDAS', "Dimensiones en pantalla", 'DRIVER_DISTANCE', "siro.toggle_dims", {}),
     ('DUPLICAR', "Duplicar", 'DUPLICATE', "object.duplicate_move", {}),
     ('BORRAR', "Borrar", 'TRASH', "object.delete", {}),
+    ('REPARAR_B', "Reparar malla B", 'MOD_BOOLEAN', "siro.repair", {"metodo": 'B'}),
+    ('SEPARAR', "Separar partes sueltas", 'MOD_EXPLODE', "siro.separar", {}),
 )
 _POR_ID = {a[0]: a for a in ACCIONES}
 _ITEMS = [('NINGUNO', "Vacío", "Este lugar queda libre", 'BLANK1', 0)] + [

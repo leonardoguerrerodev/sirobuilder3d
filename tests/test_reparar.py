@@ -32,6 +32,7 @@ sys.path.insert(0, RAIZ)
 DATOS = os.path.join(RAIZ, "tests", "datos", "mallas_leo.blend")
 REALES = ("Relieve.001", "Relieve.003", "Relieve.004", "Relieve.011", "Anillo.003")
 
+METODO = os.environ.get("SIRO_METODO", "A")  # B: el banco solo compara, no falla por piezas que no cierran
 DESVIO_MAX = 0.05  # mm: más que esto, la reparación se comió detalle (una impresora de joyería resuelve ~0,025)
 FALLOS = []
 FILAS = []
@@ -301,7 +302,7 @@ def caso_sano_anillo():
 def reparar(obj):
     _activo(obj)
     try:
-        bpy.ops.siro.repair()
+        bpy.ops.siro.repair(metodo=METODO)
     except RuntimeError as e:
         print("   Reparar:", e)
     return bpy.data.objects.get(obj.name) or obj
@@ -331,7 +332,7 @@ def correr(nombre, armar, ref="solido", medir_antes_de_reparar=False):
     if nombre.startswith("sano_"):
         check(f"{nombre}: Reparar no la toca", despues["caras"] == caras0 and abs(despues["vol"] - vol0) <= 1e-3 * vol0,
               f"caras {caras0} → {despues['caras']}, vol {vol0:.2f} → {despues['vol']:.2f}")
-    if not despues["sana"]:
+    if not despues["sana"] and METODO == "A":
         FALLOS.append(f"{nombre} no queda sana")
 
 
@@ -365,13 +366,57 @@ def escala_horneada():
     check("hornear: una gema viva no se toca", g.siro_gema.activo)
 
 
+def _cubo(bm, lado, centro, giro=0.0):
+    v = bmesh.ops.create_cube(bm, size=lado)["verts"]
+    bmesh.ops.rotate(bm, verts=v, cent=(0, 0, 0), matrix=Euler((0, 0, giro)).to_matrix())
+    bmesh.ops.translate(bm, vec=centro, verts=v)
+
+
+def metodo_b():
+    """Reparar B: dos cubos encimados (Ctrl+J) quedan cerrados, sin cruces, con el
+    volumen exacto de la unión y las 8 esquinas de afuera intactas: nada se
+    redondea. Y una parte abierta no hace desaparecer las otras (medido: Manifold
+    devuelve la base sola sin error)."""
+    from sirobuilder.operators import repair
+    _limpiar()
+    bm = bmesh.new()
+    _cubo(bm, 4.0, (0, 0, 0))
+    _cubo(bm, 4.0, (2.0, 0.5, 1.0))
+    esquinas = [tuple(round(c, 6) for c in v.co) for v in bm.verts if v.co.x < 0 or v.co.x > 4.0 - 1e-6]
+    obj = _objeto("cubos_b", bm)
+    _activo(obj)
+    bpy.ops.siro.repair(metodo='B')
+    ab, _nc, vol, _ng = repair._estado(obj)
+    check("B: cubos encimados quedan cerrados y sin cruces", ab == 0 and repair._cruces(obj) == 0, f"abiertas {ab}")
+    check("B: volumen exacto de la unión", abs(vol - (64 + 64 - 2 * 3.5 * 3)) < 1e-4, f"{vol:.5f}")
+    hay = {tuple(round(c, 6) for c in v.co) for v in obj.data.vertices}
+    check("B: las esquinas de afuera quedan donde estaban", all(e in hay for e in esquinas),
+          f"{sum(e in hay for e in esquinas)} de {len(esquinas)}")
+
+    _limpiar()
+    bm = bmesh.new()
+    _cubo(bm, 4.0, (0, 0, 0))
+    _cubo(bm, 4.0, (2.0, 0.5, 1.0))
+    bm.faces.ensure_lookup_table()
+    bm.faces.remove(bm.faces[-1])  # la segunda parte queda abierta
+    obj = _objeto("abierta_b", bm)
+    n = len(obj.data.vertices)
+    repair._unir_cascarones(bpy.context, obj)
+    check("B: con una parte abierta no se pierde nada", len(obj.data.vertices) == n, f"vértices {n} → {len(obj.data.vertices)}")
+    check("B: no deja objetos ni colecciones de paso",
+          len(bpy.data.objects) == 1 and not bpy.data.collections.get("SiroCascarones"))
+
+
 def main():
     import sirobuilder
     sirobuilder.register()
     print("\n== Escala horneada")
     escala_horneada()
 
-    print("\n== Casos armados")
+    print("\n== Reparar B")
+    metodo_b()
+
+    print(f"\n== Casos armados (Reparar {METODO})")
     correr("agujero", caso_agujero, ref=vol_icosfera())
     correr("grieta", caso_grieta)
     correr("al_reves", caso_al_reves)

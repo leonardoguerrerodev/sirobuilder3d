@@ -68,3 +68,42 @@ class SIRO_OT_ungroup(bpy.types.Operator):
                 count += 1
         self.report({'INFO'}, f"{count} piezas desagrupadas")
         return {'FINISHED'}
+
+
+class SIRO_OT_separar(bpy.types.Operator):
+    """Separa en piezas sueltas lo que no se toca: cada letra de un texto cortado, cada isla tras Cortar (como Separar de 3D Builder)"""
+    bl_idname = "siro.separar"
+    bl_label = "Separar"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT' and any(o.type == 'MESH' for o in context.selected_objects)
+
+    def execute(self, context):
+        from . import vivo
+        mallas = [o for o in context.selected_objects if o.type == 'MESH']
+        for o in context.selected_objects:
+            if o.type != 'MESH':
+                o.select_set(False)
+        for o in mallas:
+            vivo.congelar(o)  # un texto o anillo vivo se reconstruiría entero
+            if o.data.users > 1:
+                o.data = o.data.copy()  # copia enlazada: separarla tocaría las demás
+        if context.active_object not in mallas:
+            context.view_layer.objects.active = mallas[0]
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.separate(type='LOOSE')
+        bpy.ops.object.mode_set(mode='OBJECT')
+        piezas = list(context.selected_objects)
+        if len(piezas) == len(mallas):
+            self.report({'INFO'}, "Ya era una sola pieza: no hay partes que no se toquen")
+            return {'FINISHED'}
+        for p in piezas:
+            if GROUP_KEY in p.keys():
+                del p[GROUP_KEY]  # heredado, haría que un clic en una letra las tome todas
+        # cada pieza con su origen al centro: Colocar mide y mueve cada una por separado
+        bpy.ops.object.origin_set(type='ORIGIN_GEOMETRY', center='BOUNDS')
+        self.report({'INFO'}, f"{len(piezas)} piezas separadas")
+        return {'FINISHED'}

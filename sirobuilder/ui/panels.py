@@ -896,20 +896,27 @@ class SIRO_PT_mesh(_SiroSection, bpy.types.Panel):
         return obj is not None and obj.type == 'MESH'
 
     def draw(self, context):
+        """De a pares, en el orden del trabajo: juntar o cortar piezas, dejarlas
+        sanas, ordenarlas, y la forma con su resolución (8-dic-2026)."""
         layout = self.layout
-        grid = layout.grid_flow(columns=3, align=True)
-        _boton(grid, "siro.boolean", text="Fusionar", icon='SELECT_EXTEND').operation = 'UNION'
-        _boton(grid, "siro.boolean", text="Restar", icon='SELECT_SUBTRACT').operation = 'DIFFERENCE'
-        _boton(grid, "siro.repair", text="Reparar", icon='MODIFIER_ON')
+        col = layout.column(align=True)
+        fila = col.row(align=True)
+        _boton(fila, "siro.boolean", text="Fusionar", icon='SELECT_EXTEND').operation = 'UNION'
+        _boton(fila, "siro.boolean", text="Restar", icon='SELECT_SUBTRACT').operation = 'DIFFERENCE'
+        fila = col.row(align=True)
+        _boton(fila, "siro.repair", text="Reparar A", icon='MODIFIER_ON')
+        _boton(fila, "siro.repair", text="Reparar B", icon='MOD_BOOLEAN').metodo = 'B'
+        fila = col.row(align=True)
         # un botón para una acción: si la selección ya es un grupo, lo deshace
         if any(group.GROUP_KEY in o.keys() for o in context.selected_objects):
-            grid.operator("siro.ungroup", text="Desagrupar", icon='LIBRARY_DATA_BROKEN')
+            fila.operator("siro.ungroup", text="Desagrupar", icon='LIBRARY_DATA_BROKEN')
         else:
-            grid.operator("siro.group", text="Agrupar", icon='GROUP')
-        _boton(grid, "siro.ahusar", text="Ahusar", icon='MESH_CONE')
+            fila.operator("siro.group", text="Agrupar", icon='GROUP')
+        fila.operator("siro.separar", text="Separar", icon='MOD_EXPLODE')
 
         obj = context.active_object
-        fila = layout.row()
+        fila = layout.row(align=True)
+        _boton(fila, "siro.ahusar", text="Ahusar", icon='MESH_CONE')
         fila.prop(obj, "siro_detalle", text="Detalle ×", slider=True)
         if simplify.detalle_pendiente(obj):
             # solo lectura: las caras de la malla y de la que se ve (evaluada)

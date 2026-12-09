@@ -42,6 +42,7 @@ _classes = (
     select_mark.SIRO_OT_select_mark,
     group.SIRO_OT_group,
     group.SIRO_OT_ungroup,
+    group.SIRO_OT_separar,
     boolean_ops.SIRO_OT_boolean,
     ring.SIRO_OT_ring_add,
     ring.SIRO_OT_ring_apply,

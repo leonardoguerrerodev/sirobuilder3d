@@ -539,7 +539,7 @@ def ahusado():
     print("Ahusar")
     bpy.ops.mesh.primitive_cube_add(size=10.0, location=(30.0, 0.0, 0.0))
     c = bpy.context.active_object
-    bpy.ops.siro.ahusar(arriba=1.0, abajo=0.5)
+    bpy.ops.siro.ahusar(punta=0.5)
     arriba = [v.co for v in c.data.vertices if v.co.z > 4.9]
     abajo = [v.co for v in c.data.vertices if v.co.z < -4.9]
     check("arriba queda igual", all(abs(abs(v.x) - 5.0) < 1e-5 and abs(abs(v.y) - 5.0) < 1e-5 for v in arriba))
@@ -550,11 +550,37 @@ def ahusado():
     bpy.ops.mesh.primitive_cylinder_add(radius=5.0, depth=10.0, location=(50.0, 0.0, 0.0))
     cil = bpy.context.active_object
     cil.modifiers.new("cortes", 'SUBSURF').subdivision_type = 'SIMPLE'
-    bpy.ops.siro.ahusar(arriba=1.0, abajo=0.5)
+    bpy.ops.siro.ahusar(punta=0.5)
     medio = [v.co for v in cil.data.vertices if abs(v.co.z) < 1e-4]
     check("a media altura queda en 3/4", medio and all(abs(math.hypot(v.x, v.y) - 3.75) < 0.05 for v in medio),
           f"{len(medio)} vértices a media altura")
     check("sigue cerrada", abiertas(cil) == 0 and not cil.modifiers)
+
+    # girada 90° en X: su Z propio apunta a −Y de la escena (el bug de Leo, 8-dic)
+    def girado(lado, local):
+        bpy.ops.mesh.primitive_cube_add(size=10.0, location=(70.0, 0.0, 0.0), rotation=(math.radians(90), 0, 0))
+        g = bpy.context.active_object
+        bpy.context.scene.transform_orientation_slots[0].type = 'LOCAL' if local else 'GLOBAL'
+        bpy.ops.siro.ahusar(lado=lado, punta=0.5)
+        bpy.context.scene.transform_orientation_slots[0].type = 'GLOBAL'
+        return [g.matrix_world @ v.co for v in g.data.vertices]
+
+    w = girado('POS_Z', False)
+    arriba = [v for v in w if v.z > 4.9]
+    abajo = [v for v in w if v.z < -4.9]
+    check("girada, escena +Z: arriba en pantalla queda igual",
+          all(abs(abs(v.x - 70) - 5) < 1e-4 and abs(abs(v.y) - 5) < 1e-4 for v in arriba))
+    check("girada, escena +Z: abajo a la mitad",
+          all(abs(abs(v.x - 70) - 2.5) < 1e-4 and abs(abs(v.y) - 2.5) < 1e-4 for v in abajo))
+    w = girado('NEG_Z', False)
+    check("−Z: abajo queda igual y arriba a la mitad",
+          all(abs(abs(v.x - 70) - 5) < 1e-4 for v in w if v.z < -4.9)
+          and all(abs(abs(v.x - 70) - 2.5) < 1e-4 for v in w if v.z > 4.9))
+    w = girado('POS_Z', True)
+    # ejes de la pieza: su +Z es −Y de la escena; ese lado queda, +Y se achica
+    check("ejes de la pieza: su +Z (−Y en escena) queda igual",
+          all(abs(abs(v.x - 70) - 5) < 1e-4 and abs(abs(v.z) - 5) < 1e-4 for v in w if v.y < -4.9)
+          and all(abs(abs(v.x - 70) - 2.5) < 1e-4 and abs(abs(v.z) - 2.5) < 1e-4 for v in w if v.y > 4.9))
 
 
 def formas_redondas():

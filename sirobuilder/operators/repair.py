@@ -312,7 +312,89 @@ def _por_voxeles_fiel(context, obj, voxel):
         bpy.data.meshes.remove(datos)
 
 
-def _reparar(context, obj, coser=0.01, merge_distance=0.0001, completa=True, voxeles=True, voxel=0.0):
+def _unir_cascarones(context, obj):
+    """Reparar B: cada parte suelta (cascarón) a su propio objeto, y todas unidas
+    con el solver Manifold. Solo corta donde se cruzan: los cantos y la densidad
+    de la malla quedan como estaban, nada se remuestrea.
+
+    Medido (8-dic-2026, Blender 5.2): si UNA parte está abierta, Manifold devuelve
+    la base sola y las demás desaparecen sin error. Por eso se exige que todas
+    cierren antes, y se comprueba después que no falte nada."""
+    # ponytail: un hueco interior (cascarón dentro de otro) se une como pieza; restarlo si aparece
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    n_islas = len(_islas(bm))
+    bm.free()
+    if n_islas < 2:
+        return
+    seleccion, activo = list(context.selected_objects), context.view_layer.objects.active
+    col = bpy.data.collections.new("SiroCascarones")
+    context.scene.collection.children.link(col)
+    tmp = bpy.data.objects.new("SiroCascaron", obj.data.copy())
+    col.objects.link(tmp)
+    partes = []
+    try:
+        for o in seleccion:
+            o.select_set(False)
+        tmp.select_set(True)
+        context.view_layer.objects.active = tmp
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.separate(type='LOOSE')
+        bpy.ops.object.mode_set(mode='OBJECT')
+        partes = list(col.objects)
+        medidas = []
+        for p in partes:
+            ab, _nc, vol, _ng = _estado(p)
+            if ab or vol <= 0:
+                return  # una parte abierta: Manifold perdería piezas
+            medidas.append(vol)
+        base = partes[medidas.index(max(medidas))]
+        col.objects.unlink(base)
+        context.scene.collection.objects.link(base)
+        mod = base.modifiers.new("SiroRepara", 'BOOLEAN')
+        mod.operation = 'UNION'
+        mod.solver = 'MANIFOLD'
+        mod.operand_type = 'COLLECTION'
+        mod.collection = col
+        mod.material_mode = 'INDEX'  # las partes traen las mismas ranuras que la pieza
+        context.view_layer.objects.active = base
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+        vol = _estado(base)[2]
+        # La caja de la unión es la de todas las partes; si falta una, se nota acá o en el volumen
+        def caja(objs):
+            co = []
+            for o in objs:
+                c = np.empty(len(o.data.vertices) * 3, np.float64)
+                o.data.vertices.foreach_get("co", c)
+                co.append(c.reshape(-1, 3))
+            co = np.concatenate(co)
+            return list(co.min(axis=0)) + list(co.max(axis=0))
+        tol = 1e-4 * max(obj.dimensions)
+        if vol < max(medidas) - tol or any(abs(a - b) > tol for a, b in zip(caja([base]), caja(partes))):
+            return
+        viejo, nombre = obj.data, obj.data.name
+        obj.data = base.data
+        bpy.data.meshes.remove(viejo)
+        obj.data.name = nombre
+    except RuntimeError:
+        return
+    finally:
+        if context.object and context.object.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        for p in partes:
+            datos = p.data
+            bpy.data.objects.remove(p, do_unlink=True)
+            if datos is not obj.data and not datos.users:
+                bpy.data.meshes.remove(datos)
+        bpy.data.collections.remove(col)
+        for o in seleccion:
+            if o.name in bpy.data.objects:
+                o.select_set(True)
+        context.view_layer.objects.active = activo
+
+
+def _reparar(context, obj, coser=0.01, merge_distance=0.0001, completa=True, voxeles=True, voxel=0.0, metodo='A'):
     """Las etapas. Cada una trabaja sobre una copia de la malla y solo se queda
     si mejora lo que vino a arreglar sin empeorar lo demás (la copia es gratis:
     copy-on-write). `completa=False` es la red de seguridad tras cortar o
@@ -357,12 +439,16 @@ def _reparar(context, obj, coser=0.01, merge_distance=0.0001, completa=True, vox
               lambda a, d: d[0] <= a[0] and d[2] > 0)
     if not completa:
         return hechas
+    menos_cruces = lambda a, d: d[0] <= a[0] and d[4] < a[4] and d[2] > 0
+    if metodo == 'B' and _cruces(obj):
+        etapa("partes unidas (Manifold)", lambda: _unir_cascarones(context, obj), menos_cruces)
     if _cruces(obj):
-        etapa("cruces unidos", lambda: _resolver_cruces(context, obj),
-              lambda a, d: d[0] <= a[0] and d[4] < a[4] and d[2] > 0)
+        etapa("cruces unidos", lambda: _resolver_cruces(context, obj), menos_cruces)
         if _estado(obj)[2] <= 0:
             etapa("orientación arreglada", lambda: _con_bmesh(obj, _orientar),
                   lambda a, d: d[0] <= a[0] and d[2] > a[2])
+    if metodo == 'B':
+        return hechas  # B nunca rehace la superficie: lo que no cierre, se avisa
     ab, nc, vol, ngons, cr = medida()
     if (ab or cr or vol <= 0) and voxeles:
         tam = voxel or min(0.2, max(0.02, max(obj.dimensions) / 400.0))
@@ -418,6 +504,30 @@ class SIRO_OT_repair(bpy.types.Operator):
         name="Vóxel", description="Detalle del rehecho: más chico = más fiel y más pesado. 0 = automático",
         default=0.0, min=0.0, unit='LENGTH', precision=3,
     )
+    metodo: bpy.props.EnumProperty(
+        name="Método",
+        items=[('A', "A", "Si no cierra, rehace la superficie (Remesh Sharp o vóxeles): siempre cierra, pero redondea lo más fino"),
+               ('B', "B", "Une las partes con Manifold y nunca rehace la superficie: conserva cantos y resolución; si no cierra, avisa")],
+        default='A', options={'SKIP_SAVE'},
+    )
+
+    @classmethod
+    def description(cls, context, properties):
+        """Un tooltip por botón: A y B son el mismo operador"""
+        if properties.metodo == 'B':
+            return ("Reparar B: cierra la malla y une las partes que se cruzan sin rehacerla: conserva cantos y "
+                    "cantidad de caras. Una pieza que se pliega sobre sí misma no la arregla: ahí, Reparar A")
+        return ("Reparar A: cierra la malla y, si no basta, la rehace entera: siempre queda sana, pero redondea "
+                "lo más fino y suma muchas caras")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "metodo", expand=True)
+        layout.prop(self, "coser")
+        layout.prop(self, "merge_distance")
+        if self.metodo == 'A':
+            layout.prop(self, "voxeles")
+            layout.prop(self, "voxel")
 
     @classmethod
     def poll(cls, context):
@@ -435,7 +545,7 @@ class SIRO_OT_repair(bpy.types.Operator):
             self.report({'INFO'}, f"La malla ya está cerrada y sin cruces ({len(obj.data.polygons)} caras) — imprimible ✓")
             return {'FINISHED'}
 
-        hechas = _reparar(context, obj, self.coser, self.merge_distance, True, self.voxeles, self.voxel)
+        hechas = _reparar(context, obj, self.coser, self.merge_distance, True, self.voxeles, self.voxel, self.metodo)
 
         agujeros, no_manifold = _mesh_stats(obj)
         cruces = _cruces(obj)
@@ -444,9 +554,11 @@ class SIRO_OT_repair(bpy.types.Operator):
             vivo.congelar(obj)  # la malla cambió: ya no es paramétrica
         detalle = (f"Agujeros {agujeros_antes} → {agujeros} · aristas abiertas {nm_antes} → {no_manifold} · "
                    f"cruces {cruces_antes} → {cruces} · volumen {vol_antes:.1f} → {vol:.1f} mm³")
-        pasos = ", ".join(hechas) if hechas else "sin cambios"
+        pasos = f"{self.metodo}: " + (", ".join(hechas) if hechas else "sin cambios")
         if no_manifold == 0 and cruces == 0 and vol > 0:
             self.report({'INFO'}, f"{detalle} ({pasos}) — imprimible ✓")
+        elif self.metodo == 'B':
+            self.report({'WARNING'}, f"{detalle} ({pasos}) — B no la pudo cerrar sin rehacerla: prueba Reparar A")
         elif no_manifold == 0:
             self.report({'WARNING'}, f"{detalle} ({pasos}) — cerrada, pero todavía se atraviesa: "
                                      "activa «Rehacer por vóxeles» en el panel de rehacer (F9)")
