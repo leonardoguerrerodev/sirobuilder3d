@@ -46,6 +46,7 @@ ACCIONES = (
     ('REPARAR_B', "Reparar malla B", 'MOD_BOOLEAN', "siro.repair", {"metodo": 'B'}),
     ('SEPARAR', "Separar partes sueltas", 'MOD_EXPLODE', "siro.separar", {}),
     ('FUNDIR', "Fundir (pie curvo)", 'SPHERECURVE', "siro.forma", {"modo": 'FUNDIR'}),
+    ('SUAVIZAR', "Suavizar contornos", 'MOD_SMOOTH', "siro.forma", {"modo": 'SUAVIZAR'}),
 )
 _POR_ID = {a[0]: a for a in ACCIONES}
 _ITEMS = [('NINGUNO', "Vacío", "Este lugar queda libre", 'BLANK1', 0)] + [

@@ -238,14 +238,22 @@ def _entrada(f, escalones):
     return escalones[-1][0]
 
 
+def _punta(p):
+    """Cuánto está corrida la punta de abajo (culet) del centro, en mm. Tope: casi
+    hasta el borde de la piedra, que ya sería una punta saliendo por el costado."""
+    a, b = _semiejes(p)
+    return (max(-0.45 * a, min(0.45 * a, p.punta_x)), max(-0.45 * b, min(0.45 * b, p.punta_y)))
+
+
 def seccion(p, G, f):
     """Contorno del pabellón a la fracción f de su alto (0 = filetín, 1 = culet).
     Es lo que copia el asiento: el hueco tiene la forma real de la gema."""
+    ox, oy = _punta(p)  # el pabellón se inclina parejo: a la fracción f lleva f del corrimiento
     if escalonado(p):
         a, b = _semiejes(p)
         d = _entrada(f, _ESC_PABELLON) * min(a, b)
-        return [(x * (a - d) / a, y * (b - d) / b) for x, y in G]
-    return [(x * (1.0 - f), y * (1.0 - f)) for x, y in G]
+        return [(x * (a - d) / a + f * ox, y * (b - d) / b + f * oy) for x, y in G]
+    return [(x * (1.0 - f) + f * ox, y * (1.0 - f) + f * oy) for x, y in G]
 
 
 # --- mallas -------------------------------------------------------------------
@@ -282,14 +290,15 @@ def _gema(p):
     abajo = _anillo(bm, G, -g / 2.0)
     _loft(bm, [abajo, arriba], cerrado=False)
 
+    ox, oy = _punta(p)
     if escalonado(p):
         a, b = _semiejes(p)
         m = min(a, b)
 
-        def esc(d, z):
-            return _anillo(bm, [(x * (a - d * m) / a, y * (b - d * m) / b) for x, y in G], z)
+        def esc(d, z, f=0.0):
+            return _anillo(bm, [(x * (a - d * m) / a + f * ox, y * (b - d * m) / b + f * oy) for x, y in G], z)
         corona = [arriba] + [esc(d, g / 2.0 + f * hc) for d, f in _ESC_CORONA[1:]]
-        pabellon = [abajo] + [esc(d, -g / 2.0 - f * hp) for d, f in _ESC_PABELLON[1:]]
+        pabellon = [abajo] + [esc(d, -g / 2.0 - f * hp, f) for d, f in _ESC_PABELLON[1:]]
         _loft(bm, corona)
         _loft(bm, pabellon)
         bm.faces.new(corona[-1])
@@ -303,9 +312,10 @@ def _gema(p):
     zm = g / 2.0 + hc * (1.0 - sm) / (1.0 - st)
     T = [bm.verts.new((st * G[8 * k][0], st * G[8 * k][1], zt)) for k in range(8)]
     M = [bm.verts.new((sm * G[8 * k + 4][0], sm * G[8 * k + 4][1], zm)) for k in range(8)]
-    L = [bm.verts.new((sl * G[8 * k + 4][0], sl * G[8 * k + 4][1], -g / 2.0 - hp * (1.0 - sl)))
+    L = [bm.verts.new((sl * G[8 * k + 4][0] + (1.0 - sl) * ox, sl * G[8 * k + 4][1] + (1.0 - sl) * oy,
+                       -g / 2.0 - hp * (1.0 - sl)))
          for k in range(8)]
-    C = bm.verts.new((0.0, 0.0, -g / 2.0 - hp))
+    C = bm.verts.new((ox, oy, -g / 2.0 - hp))
     bm.faces.new(T)  # mesa
     for k in range(8):
         k1 = (k + 1) % 8
@@ -709,6 +719,12 @@ class SIRO_PG_gema(bpy.types.PropertyGroup):
     sobre_asiento: _mm("Despeje arriba", "Columna libre sobre la gema: el metal que estorba al meterla", 1.5)
     agujero: bpy.props.FloatProperty(name="Agujero", description="Tamaño del agujero de abajo, como fracción de la gema",
                                      default=0.5, min=0.1, max=0.9, subtype='FACTOR', update=_reconstruir)
+    punta_x: bpy.props.FloatProperty(
+        name="Punta X", description="Corre la punta de abajo de la piedra a lo largo (X). 0 = al centro",
+        default=0.0, unit='LENGTH', step=5, update=_reconstruir)
+    punta_y: bpy.props.FloatProperty(
+        name="Punta Y", description="Corre la punta de abajo de la piedra a lo ancho (Y). 0 = al centro",
+        default=0.0, unit='LENGTH', step=5, update=_reconstruir)
     profundidad: _mm("Agujero hacia abajo", "Cuánto sigue el agujero bajo la punta de la gema", 3.0)
     holgura: _mm("Holgura", "Juego entre la gema y su hueco", 0.05)
     pieza: bpy.props.PointerProperty(name="Pieza", type=bpy.types.Object, poll=_pieza_valida,

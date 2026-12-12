@@ -1,4 +1,4 @@
-"""Ahusar y Fundir: dos deformaciones de la pieza entera que se ajustan en vivo en
+"""Ahusar, Fundir y Suavizar: tres deformaciones de la pieza entera que se ajustan en vivo en
 el panel Malla (lado ±X/±Y/±Z, un número, Aplicar o Cancelar).
 
 - **Ahusar:** un lado queda igual y el opuesto se achica (o agranda), como un
@@ -7,6 +7,8 @@ el panel Malla (lado ±X/±Y/±Z, un número, Aplicar o Cancelar).
 - **Fundir:** el lado elegido se ensancha en un cuarto de círculo, igual que el
   pie de las letras (`texto._extruir`): la pared baja curvándose hasta quedar
   tangente a la pieza donde se apoya.
+- **Suavizar:** se redondean los cantos de las caras que miran al lado elegido,
+  en cualquier forma (`suavizar_contorno`).
 
 Los ejes son los de la escena, o los de la pieza si «Flechas de la pieza» está
 encendido (orientación Local de Blender): lo que muestra el gizmo es lo que usan.
@@ -21,6 +23,7 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
+from mathutils.kdtree import KDTree
 
 from . import vivo
 from .boolean_ops import _apply_pending_modifiers, _hornear_escala, _make_single_user
@@ -30,7 +33,8 @@ LADOS = [
     ('NEG_Y', "−Y", "El lado −Y"), ('POS_Y', "+Y", "El lado +Y"),
     ('NEG_Z', "−Z", "El lado −Z (abajo)"), ('POS_Z', "+Z", "El lado +Z (arriba)"),
 ]
-MODOS = [('NO', "Ninguno", ""), ('AHUSAR', "Ahusar", ""), ('FUNDIR', "Fundir", "")]
+MODOS = [('NO', "Ninguno", ""), ('AHUSAR', "Ahusar", ""), ('FUNDIR', "Fundir", ""),
+         ('SUAVIZAR', "Suavizar", "")]
 _EJE = {"X": 0, "Y": 1, "Z": 2}
 
 
@@ -93,6 +97,100 @@ def fundir(bm, radio, pasos=6):
         v.co.y += delta.y
 
 
+def suavizar_contorno(bm, lado, radio):
+    """Suaviza los cantos de las caras que miran hacia `lado` (vector unitario), en
+    una franja de `radio` a cada lado. Devuelve cuántos cantos encontró.
+
+    Sirve para cualquier forma, plana o curva: «cara» es una zona sin cantos de más
+    de 30° cuyo conjunto mira hacia ese lado, y su contorno son los cantos que la
+    rodean. La pieza entera se rehace con vóxeles de 0,03–0,08 mm (las mallas que
+    dejan los booleanos son agujas, y promediar sobre ellas saca púas) y junto al
+    contorno cada punto se promedia con sus vecinos.
+    Probado y descartado (9-dic-2026): el bevel nativo (topa todo al canto más
+    corto o se destroza), correr la pared hacia adentro (se cruza en las esquinas)
+    y bajar el canto según la distancia al contorno (solo caras planas)."""
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.normal_update()
+    vivo_ = {e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > math.radians(30)}
+    mira = {}  # cara -> ¿su zona mira hacia el lado?
+    vistas = set()
+    for semilla in bm.faces:
+        if semilla in vistas:
+            continue
+        zona, pila = {semilla}, [semilla]
+        while pila:
+            for e in pila.pop().edges:
+                if e not in vivo_:
+                    for c in e.link_faces:
+                        if c not in zona:
+                            zona.add(c)
+                            pila.append(c)
+        vistas |= zona
+        if sum(c.calc_area() for c in zona) < 0.05:
+            continue  # ruido: agujas que dejan los booleanos, con la normal para cualquier lado
+        suma = sum((c.normal * c.calc_area() for c in zona), Vector())
+        si = suma.length > 0.0 and suma.normalized().dot(lado) > 0.7
+        mira.update(dict.fromkeys(zona, si))
+    pila = list(mira)
+    while pila:  # el ruido toma lo de la cara que lo rodea
+        cara = pila.pop()
+        for e in cara.edges:
+            for c in e.link_faces:
+                if c not in mira:
+                    mira[c] = mira[cara]
+                    pila.append(c)
+    contorno = [e for e in bm.edges
+                if len(e.link_faces) == 2 and mira.get(e.link_faces[0]) != mira.get(e.link_faces[1])]
+    if not contorno or radio <= 0.0:
+        return len(contorno)
+
+    h = min(max(radio / 4.0, 0.03), 0.08)  # tamaño de la malla nueva
+    puntos = []
+    for e in contorno:
+        a, b = e.verts[0].co, e.verts[1].co
+        n = int((b - a).length / (h / 2.0)) + 1
+        puntos += [a.lerp(b, k / n) for k in range(n + 1)]
+    arbol = KDTree(len(puntos))
+    for i, p in enumerate(puntos):
+        arbol.insert(p, i)
+    arbol.balance()
+
+    me = _revoxelar(bm, h)
+    co = _leer(me)
+    d = np.array([arbol.find(p)[2] for p in co.tolist()])
+    peso = np.clip((1.0 - d / radio) * 2.5, 0.0, 1.0)  # pleno cerca del canto, se apaga hacia el borde
+    mueve = np.flatnonzero(peso > 0.0)
+    e = np.empty(len(me.edges) * 2, np.int32)
+    me.edges.foreach_get("vertices", e)
+    e = e.reshape(-1, 2)
+    pares = np.concatenate([e, e[:, ::-1]])
+    pares = pares[peso[pares[:, 0]] > 0.0]
+    grado = np.bincount(pares[:, 0], minlength=len(co))[mueve]
+    for _ in range(max(4, round(2.0 * (radio / h) ** 2))):
+        media = np.stack([np.bincount(pares[:, 0], co[pares[:, 1], k], len(co)) for k in range(3)], axis=1)
+        co[mueve] += (0.6 * peso[mueve])[:, None] * (media[mueve] / grado[:, None] - co[mueve])
+    me.vertices.foreach_set("co", co.ravel())
+    bm.clear()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    bm.normal_update()
+    return len(contorno)
+
+
+def _revoxelar(bm, h):
+    """Malla nueva de `bm`, pareja y cerrada, con vóxeles de `h` mm"""
+    me = bpy.data.meshes.new("siro_suave")
+    bm.to_mesh(me)
+    obj = bpy.data.objects.new("siro_suave", me)
+    bpy.context.scene.collection.objects.link(obj)
+    mod = obj.modifiers.new("v", 'REMESH')
+    mod.mode, mod.voxel_size = 'VOXEL', h
+    nueva = bpy.data.meshes.new_from_object(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(me)
+    return nueva
+
+
 def ejes_de_la_pieza(context):
     """«Flechas de la pieza» = orientación Local nativa. Cualquier otra (Global,
     Normal, Vista, Cursor) cuenta como la escena."""
@@ -138,6 +236,11 @@ def _calcular(obj, context):
         bm.transform(R.transposed() @ M)
         fundir(bm, obj.siro_forma_radio)
         bm.transform(M.inverted() @ R)
+    elif obj.siro_forma_modo == 'SUAVIZAR':
+        bm.transform(M)
+        lado = Vector(_base(obj.siro_forma_lado, giro)[:, 2].tolist())
+        obj["siro_forma_cantos"] = suavizar_contorno(bm, lado, obj.siro_forma_radio)
+        bm.transform(M.inverted())
     bm.to_mesh(obj.data)
     bm.free()
     if obj.siro_forma_modo == 'AHUSAR':
@@ -179,7 +282,7 @@ def rehacer(obj, context):
 class SIRO_OT_forma(bpy.types.Operator):
     """Deforma la pieza entera, ajustando en vivo en el panel Malla"""
     bl_idname = "siro.forma"
-    bl_label = "Ahusar o fundir"
+    bl_label = "Ahusar, fundir o suavizar"
     bl_options = {'UNDO'}  # sin REGISTER: los ajustes van en el panel, no en F9
 
     modo: bpy.props.EnumProperty(items=MODOS[1:], default='AHUSAR')
@@ -189,6 +292,8 @@ class SIRO_OT_forma(bpy.types.Operator):
         if properties.modo == 'FUNDIR':
             return ("Fundir: el lado elegido se ensancha en curva, como el pie de las letras, para que la pieza "
                     "se funda con la que tiene debajo en vez de chocar a 90°")
+        if properties.modo == 'SUAVIZAR':
+            return "Suavizar los contornos de las caras que miran al lado elegido, en cualquier forma"
         return "Ahusar (embudo): el lado elegido queda igual y el opuesto se achica o agranda"
 
     @classmethod
@@ -207,9 +312,9 @@ class SIRO_OT_forma(bpy.types.Operator):
         _hornear_escala(obj)
         context.view_layer.update()
         # con modo NO los update de las perillas no calculan nada
-        obj.siro_forma_lado = 'POS_Z' if self.modo == 'AHUSAR' else 'NEG_Z'
+        obj.siro_forma_lado = 'NEG_Z' if self.modo == 'FUNDIR' else 'POS_Z'
         obj.siro_forma_punta = 0.7  # algo visible de entrada: se ve qué lado cambia
-        obj.siro_forma_radio = 0.5
+        obj.siro_forma_radio = 0.2 if self.modo == 'SUAVIZAR' else 0.5
         obj.siro_forma_orig = obj.data.copy()
         obj.siro_forma_modo = self.modo
         _calcular(obj, context)

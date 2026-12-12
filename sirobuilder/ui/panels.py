@@ -667,12 +667,15 @@ class SIRO_PT_edit_gema(_SiroSub, bpy.types.Panel):
         col.prop(p, "piedra")
         if p.corte == 'REDONDO':
             col.prop(p, "largo", text="Diámetro")
-            return
-        col.prop(p, "largo")
+        else:
+            col.prop(p, "largo")
+            fila = col.row(align=True)
+            fila.prop(p, "ancho")
+            # el candado al lado del ancho: con él cerrado la piedra crece pareja
+            fila.prop(p, "proporcion_fija", text="", icon='LOCKED' if p.proporcion_fija else 'UNLOCKED')
         fila = col.row(align=True)
-        fila.prop(p, "ancho")
-        # el candado al lado del ancho: con él cerrado la piedra crece pareja
-        fila.prop(p, "proporcion_fija", text="", icon='LOCKED' if p.proporcion_fija else 'UNLOCKED')
+        fila.prop(p, "punta_x")
+        fila.prop(p, "punta_y")
 
 
 class SIRO_PT_edit_engaste(_SiroSub, bpy.types.Panel):
@@ -918,18 +921,21 @@ class SIRO_PT_mesh(_SiroSection, bpy.types.Panel):
         obj = context.active_object
         modo = obj.siro_forma_modo
         fila = col.row(align=True)
-        for ident, texto_boton, icono in (('AHUSAR', "Ahusar", 'MESH_CONE'), ('FUNDIR', "Fundir", 'SPHERECURVE')):
+        for ident, texto_boton, icono in (('AHUSAR', "Ahusar", 'MESH_CONE'), ('FUNDIR', "Fundir", 'SPHERECURVE'),
+                                           ('SUAVIZAR', "Suavizar", 'MOD_SMOOTH')):
             fila.operator("siro.forma", text=texto_boton, icon=icono, depress=modo == ident).modo = ident
 
         if modo != 'NO' and obj.mode == 'OBJECT':
             caja = layout.box()
             ejes = " (ejes de la pieza)" if forma.ejes_de_la_pieza(context) else ""
-            caja.label(text=("Queda igual" if modo == 'AHUSAR' else "Se funde") + ejes + ":")
+            caja.label(text={'AHUSAR': "Queda igual", 'FUNDIR': "Se funde", 'SUAVIZAR': "Contornos de la cara"}[modo] + ejes + ":")
             caja.row(align=True).prop(obj, "siro_forma_lado", expand=True)
             if modo == 'AHUSAR':
                 caja.prop(obj, "siro_forma_punta", text="Punta ×", slider=True)
             else:
                 caja.prop(obj, "siro_forma_radio", text="Radio")
+            if modo == 'SUAVIZAR' and not obj.get("siro_forma_cantos", 1):
+                caja.label(text="Ese lado no tiene cantos: elige otro", icon='ERROR')
             fila = caja.row(align=True)
             fila.scale_y = BOTON
             _aceptar(fila, "siro.forma_aplicar", text="Aplicar")
@@ -1019,7 +1025,7 @@ def _register_props():
         name="Punta ×", description="Tamaño del lado opuesto (1 = igual, menos achica, más agranda)",
         default=0.7, min=0.01, soft_max=2.0, update=ajustar)
     bpy.types.Object.siro_forma_radio = bpy.props.FloatProperty(
-        name="Radio", description="Cuánto se ensancha y hasta qué altura. Más que la mitad del trazo lo empasta",
+        name="Radio", description="Radio de la curva. Fundir ensancha esa medida; Suavizar redondea el canto en esa distancia",
         default=0.5, min=0.0, soft_max=5.0, step=5, unit='LENGTH', update=ajustar)
     bpy.types.Object.siro_forma_orig = bpy.props.PointerProperty(type=bpy.types.Mesh)
     bpy.types.Object.siro_forma_firma = bpy.props.StringProperty()
