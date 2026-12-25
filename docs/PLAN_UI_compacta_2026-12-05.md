@@ -54,7 +54,7 @@ S1–S4 son visuales: solo se comprueban mirando la barra real (paso 17). Por es
 
 **Comando de verificación por paso (V):**
 ```
-cd '/run/media/xaski/7c0ba586-7758-4419-b3de-f524b9c9a1fb/!GitHub/!Obsedium/!SiroBuilder(Blender)'
+cd 'sirobuilder3d'
 python3 -m py_compile sirobuilder/ui/panels.py sirobuilder/operators/texto.py sirobuilder/__init__.py && \
 timeout 300 blender -b --factory-startup --python tests/test_ui_compacta.py 2>&1 | grep -E "inexistente|draw de|poll de|header|excepción|Traceback"
 ```
@@ -374,7 +374,7 @@ La ejecución se detiene aquí hasta su respuesta. Lista para Leo, cada punto in
 
 ### Paso 18 — Documentar
 - Depende de: 17 aprobado.
-- Cambio: README (sección Estado, entrada «v0.32.0 — barra compacta» y la línea `blender -b --factory-startup -P tests/test_ui_compacta.py` en la lista de tests); nota del vault `Obsedium/Sistema/SiroBuilder — Addon de Blender para joyería.md`, sección «38. Barra compacta (v0.32.0, …)» con las medidas antes/después que dé el paso 15; memoria `project_sirobuilder_addon.md` y su línea en `MEMORY.md`. En el vault: `python3 revisar-enlaces.py` → 0 huérfanas · 0 rotos.
+- Cambio: README (sección Estado, entrada «v0.32.0 — barra compacta» y la línea `blender -b --factory-startup -P tests/test_ui_compacta.py` en la lista de tests); nota del vault (notas privadas), sección «38. Barra compacta (v0.32.0, …)» con las medidas antes/después que dé el paso 15; memoria `project_sirobuilder_addon.md` y su línea en `MEMORY.md`. En el vault: `python3 revisar-enlaces.py` → 0 huérfanas · 0 rotos.
 - Commit: **solo si Leo lo pide** (regla de Leo).
 
 ## Checkpoints y rollback

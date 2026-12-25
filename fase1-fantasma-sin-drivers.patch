@@ -1,5 +1,5 @@
 From ddded1883a388c627541a9701c143621f10dfee6 Mon Sep 17 00:00:00 2001
-From: Leo <leonardo.gm.dev@gmail.com>
+From: Leo
 Date: Mon, 12 Oct 2026 23:18:41 +0000
 Subject: [PATCH] v0.26.0: fantasma del corte sin drivers (Fase 1)
 
@@ -73,7 +73,7 @@ index 1a25776..b22b202 100644
 +version = "0.26.0"
  name = "SiroBuilder"
  tagline = "Herramientas estilo 3D Builder para preparar piezas de joyeria"
- maintainer = "Leo <leonardo.gm.dev@gmail.com>"
+ maintainer = "Leo"
 diff --git a/sirobuilder/operators/cut.py b/sirobuilder/operators/cut.py
 index b985d79..6afc6a5 100644
 --- a/sirobuilder/operators/cut.py

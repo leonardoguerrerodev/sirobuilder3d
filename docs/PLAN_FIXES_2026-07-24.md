@@ -4,7 +4,7 @@
 
 ## Contexto
 
-Leo reporta 7 problemas en SiroBuilder (`~/Documentos/!GitHub/!Obsedium/!SiroBuilder(Blender)/`, Blender 5.1.2):
+Leo reporta 7 problemas en SiroBuilder (`sirobuilder3d/`, Blender 5.1.2):
 
 1. **Fusionar**: resultado con huecos/artefactos, y a veces "de 3 piezas me deja 1 y las demás desaparecen".
 2. **Simplificar**: no reduce nada, no hace nada.
@@ -136,7 +136,7 @@ Añadir al final, mismo estilo:
 ## Verificación
 
 ```bash
-cd "~/Documentos/!GitHub/!Obsedium/!SiroBuilder(Blender)"
+cd "sirobuilder3d"
 blender -b -P test_tools.py       # debe terminar en "OK tools"
 blender -b -P test_clip_plane.py  # no romper el sistema de corte
 ```
